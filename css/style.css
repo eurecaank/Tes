@@ -178,6 +178,14 @@ td.actions .btn { margin-left: 4px; }
   .topbar-date { display: none; }
 }
 
+/* Gudang */
+.cell-btn { font: inherit; background: none; border: none; cursor: pointer; padding: 2px 6px; border-radius: 4px; font-variant-numeric: tabular-nums; color: var(--text); }
+.cell-btn:hover { background: #eff6ff; color: var(--primary); }
+.cell-btn.muted { color: var(--muted); }
+.sign-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 28px; text-align: center; font-size: 13px; }
+.pos-search { display: flex; gap: 8px; }
+.pos-search select { width: auto; font-size: 14px; }
+
 /* POS */
 .pos { display: grid; grid-template-columns: 1fr 400px; gap: 16px; height: calc(100vh - 110px); min-height: 520px; }
 .pos-left { display: flex; flex-direction: column; gap: 10px; min-height: 0; }

@@ -9,7 +9,9 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 |---|---|
 | **Dashboard** | Saldo kas, penjualan & laba bulan ini, nilai persediaan, grafik arus kas 6 bulan, peringatan stok menipis |
 | **Data Barang** | Tambah/edit/hapus barang (SKU, kategori, satuan, harga beli/jual, margin, stok minimum), filter, export CSV |
-| **Mutasi Stok** | Riwayat stok masuk/keluar, penyesuaian & stok opname |
+| **Gudang** | Banyak gudang/toko/cabang: stok tiap barang dicatat per lokasi, nilai persediaan per gudang, matriks stok barang × gudang (klik angka untuk penyesuaian), gudang default & gudang kasir |
+| **Transfer Stok** | Pindahkan barang antar gudang dengan nomor otomatis (TRF-YYYYMM-0001), cek stok di gudang asal, isi otomatis barang yang menipis di tujuan, cetak surat jalan, batalkan transfer |
+| **Mutasi Stok** | Riwayat stok masuk/keluar per gudang, transfer, penyesuaian & stok opname |
 | **Kasir (POS)** | Layar kasir cepat: klik barang atau scan barcode, ubah jumlah, diskon Rp/%, Tunai/QRIS/Transfer/Kartu, tombol uang pas & kembalian, struk thermal 58/80 mm, tahan transaksi, kirim struk via WhatsApp, rekap/tutup kasir harian, pintasan keyboard |
 | **Penjualan** | Faktur dengan banyak item, diskon, metode bayar, **lunas atau tempo (dengan DP & jatuh tempo)**; stok & kas otomatis; cetak faktur |
 | **Pembelian** | Pembelian dari pemasok, lunas atau tempo; stok bertambah, harga modal dihitung rata-rata tertimbang |
@@ -28,6 +30,17 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 2. Untuk mencoba cepat: **Pengaturan → Isi Data Contoh**.
 3. Untuk mulai sungguhan: isi **Profil Bisnis**, tambahkan **Data Barang**, lalu catat **Pembelian** dan **Penjualan**.
 4. Lakukan **Backup** secara berkala (Pengaturan → Download Backup), karena data hanya tersimpan di browser tersebut.
+
+## Cara Pakai Gudang & Transfer Stok
+
+1. Buka **Gudang** → **+ Tambah Gudang** (mis. *Toko Depan*, *Cabang 2*). Data lama otomatis masuk ke *Gudang Utama*.
+2. Selama hanya ada satu gudang, pilihan gudang disembunyikan agar tampilan tetap sederhana.
+3. **Pembelian** memilih gudang tujuan (default: gudang default), **Penjualan** memilih gudang asal. Stok diperiksa per gudang.
+4. **Kasir (POS)** menjual dari *gudang kasir* yang dipilih di layar kasir (tidak bisa diganti saat keranjang berisi). Transaksi yang ditahan terikat ke gudangnya.
+5. **Transfer Stok** → **+ Transfer Baru**: pilih gudang asal & tujuan, tambah barang (atau ⚡ isi barang yang menipis di tujuan), simpan, lalu cetak **surat jalan** untuk ditandatangani pengirim, pembawa, dan penerima.
+6. Transfer bisa dihapus selama stok di gudang tujuan belum terpakai. Gudang hanya bisa dihapus jika stoknya sudah kosong.
+
+Catatan: stok minimum berlaku untuk total semua gudang. Transfer tidak memengaruhi kas maupun laba rugi.
 
 ## Cara Kerja Pengingat WhatsApp
 

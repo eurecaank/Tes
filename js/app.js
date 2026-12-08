@@ -48,11 +48,14 @@
       receiptFooter: 'Terima kasih atas kunjungan Anda\nBarang yang sudah dibeli tidak dapat ditukar',
       receiptLogo: true,
       autoPrintReceipt: false,
+      posWarehouse: '', // gudang/lokasi yang dipakai kasir (kosong = gudang default)
       payInfo: '',
       waTemplate: DEFAULT_WA_TEMPLATE,
       incomeCategories: [CAT_SALE, 'Pendapatan Lain', 'Modal Masuk'],
       expenseCategories: [CAT_PURCHASE, 'Gaji Karyawan', 'Sewa', 'Listrik & Air', 'Transportasi', 'Pemasaran', 'Operasional Lain', 'Prive / Tarik Modal'],
     },
+    warehouses: [{ id: 'main', name: 'Gudang Utama', code: 'UTM', address: '', isDefault: true }],
+    transfers: [],
     products: [],
     movements: [],
     sales: [],
@@ -79,6 +82,16 @@
     s.debts = s.debts || [];
     s.contacts = s.contacts || {};
     s.letters = s.letters || [];
+    // Multi-gudang: data lama dipindahkan ke "Gudang Utama"
+    if (!Array.isArray(s.warehouses) || !s.warehouses.length) s.warehouses = structuredClone(DEFAULT_STATE.warehouses);
+    s.transfers = s.transfers || [];
+    const defWh = (s.warehouses.find((w) => w.isDefault && !w.deleted) || s.warehouses[0]).id;
+    s.products.forEach((p) => {
+      if (!p.stocks) p.stocks = { [defWh]: p.stock || 0 };
+      p.stock = Object.values(p.stocks).reduce((a, b) => a + b, 0);
+    });
+    s.movements.forEach((m) => { if (!m.warehouseId) m.warehouseId = defWh; });
+    s.sales.concat(s.purchases).forEach((x) => { if (!x.warehouseId) x.warehouseId = defWh; });
     s.settings = Object.assign(structuredClone(DEFAULT_STATE.settings), s.settings);
     ['sales', 'purchases'].forEach((k) => s[k].forEach((inv) => {
       if (Array.isArray(inv.payments)) return;
@@ -209,9 +222,32 @@
   }
 
   // ---------- Domain logic ----------
-  function addMovement(productId, type, qty, date, ref, note) {
-    state.movements.push({ id: uid(), date, productId, type, qty, ref: ref || '', note: note || '' });
+  function addMovement(productId, type, qty, date, ref, note, warehouseId) {
+    state.movements.push({ id: uid(), date, productId, type, qty, ref: ref || '', note: note || '', warehouseId: warehouseId || defaultWh() });
   }
+
+  // ---------- Gudang ----------
+  // p.stocks = { [idGudang]: jumlah }, p.stock = total semua gudang (selalu disinkronkan oleh changeStock).
+  const warehouses = () => state.warehouses.filter((w) => !w.deleted);
+  const warehouse = (id) => state.warehouses.find((w) => w.id === id);
+  const defaultWh = () => (warehouses().find((w) => w.isDefault) || warehouses()[0] || { id: 'main' }).id;
+  const whName = (id) => { const w = warehouse(id); return w ? w.name + (w.deleted ? ' (dihapus)' : '') : '-'; };
+  const multiWh = () => warehouses().length > 1;
+  const stockAt = (p, wh) => (wh ? round2((p.stocks || {})[wh] || 0) : p.stock);
+  function changeStock(p, wh, delta) {
+    p.stocks = p.stocks || {};
+    p.stocks[wh] = round2((p.stocks[wh] || 0) + delta);
+    if (p.stocks[wh] === 0 && wh !== defaultWh()) delete p.stocks[wh];
+    p.stock = round2(Object.values(p.stocks).reduce((a, b) => a + b, 0));
+  }
+  const posWh = () => (warehouse(state.settings.posWarehouse) && !warehouse(state.settings.posWarehouse).deleted ? state.settings.posWarehouse : defaultWh());
+  /** <select> gudang; kosong jika hanya ada satu gudang (UI tetap sederhana). */
+  function whSelect(name, selected, label, attrs = '') {
+    if (!multiWh()) return '';
+    return `<div><label>${label || 'Gudang'}</label><select name="${name}" ${attrs}>${warehouses().map((w) => `<option value="${w.id}" ${w.id === selected ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select></div>`;
+  }
+  /** Ringkasan stok per gudang, mis. "UTM 10 · TKO 5". */
+  const stockBreakdown = (p) => warehouses().filter((w) => stockAt(p, w.id)).map((w) => `${esc(w.code || w.name)} ${fmtNum(stockAt(p, w.id))}`).join(' · ');
 
   function addTransaction(t) {
     const tx = Object.assign({ id: uid(), date: today(), note: '', ref: '' }, t);
@@ -223,8 +259,8 @@
     return state.transactions.reduce((s, t) => s + (t.type === 'income' ? t.amount : -t.amount), 0);
   }
 
-  function inventoryValue() {
-    return state.products.reduce((s, p) => s + p.stock * p.buyPrice, 0);
+  function inventoryValue(wh) {
+    return state.products.reduce((s, p) => s + stockAt(p, wh) * p.buyPrice, 0);
   }
 
   function lowStock() {
@@ -407,6 +443,8 @@
     dashboard: { title: 'Dashboard', render: renderDashboard },
     produk: { title: 'Data Barang', render: renderProducts },
     stok: { title: 'Mutasi Stok', render: renderStock },
+    gudang: { title: 'Gudang & Lokasi Stok', render: renderWarehouses },
+    transfer: { title: 'Transfer Stok', render: renderTransfers },
     kasir: { title: 'Kasir (POS)', render: renderPOS },
     penjualan: { title: 'Penjualan', render: renderSales },
     pembelian: { title: 'Pembelian', render: renderPurchases },
@@ -543,6 +581,7 @@
         <input type="search" id="q" placeholder="Cari nama / SKU...">
         <select id="cat"><option value="">Semua kategori</option>${cats.map((c) => `<option>${esc(c)}</option>`).join('')}</select>
         <select id="stockFilter"><option value="">Semua stok</option><option value="low">Stok menipis</option><option value="out">Stok habis</option></select>
+        ${multiWh() ? `<select id="whf"><option value="">Semua gudang</option>${warehouses().map((w) => `<option value="${w.id}">${esc(w.name)}</option>`).join('')}</select>` : ''}
         <span class="spacer"></span>
         <button class="btn" id="exportBtn">⬇ Export CSV</button>
         <button class="btn btn-primary" id="addBtn">+ Tambah Barang</button>
@@ -556,20 +595,22 @@
       const q = $('#q').value.toLowerCase();
       const c = $('#cat').value;
       const sf = $('#stockFilter').value;
+      const wf = $('#whf') ? $('#whf').value : '';
       const list = state.products.filter((p) =>
-        (!q || p.name.toLowerCase().includes(q) || (p.sku || '').toLowerCase().includes(q)) &&
+        (!q || p.name.toLowerCase().includes(q) || (p.sku || '').toLowerCase().includes(q) || (p.barcode || '').includes(q)) &&
         (!c || p.category === c) &&
-        (!sf || (sf === 'low' ? p.stock <= p.minStock : p.stock <= 0))
+        (!sf || (sf === 'low' ? stockAt(p, wf) <= p.minStock : stockAt(p, wf) <= 0))
       ).sort((a, b) => a.name.localeCompare(b.name));
       $('#rows').innerHTML = list.length ? list.map((p) => {
         const margin = p.sellPrice ? ((p.sellPrice - p.buyPrice) / p.sellPrice) * 100 : 0;
-        const badge = p.stock <= 0 ? 'badge-red' : p.stock <= p.minStock ? 'badge-yellow' : 'badge-green';
+        const qty = stockAt(p, wf);
+        const badge = qty <= 0 ? 'badge-red' : qty <= p.minStock ? 'badge-yellow' : 'badge-green';
         return `<tr>
           <td>${esc(p.sku)}</td><td><strong>${esc(p.name)}</strong></td><td>${esc(p.category) || '<span class="muted">-</span>'}</td>
           <td class="num">${rupiah(p.buyPrice)}</td><td class="num">${rupiah(p.sellPrice)}</td>
           <td class="num ${margin < 0 ? 'text-red' : ''}">${margin.toFixed(1)}%</td>
-          <td class="num"><span class="badge ${badge}">${fmtNum(p.stock)} ${esc(p.unit)}</span></td>
-          <td class="num">${rupiah(p.stock * p.buyPrice)}</td>
+          <td class="num"><span class="badge ${badge}">${fmtNum(qty)} ${esc(p.unit)}</span>${multiWh() && !wf && p.stock ? `<div class="muted" style="font-size:11px">${stockBreakdown(p)}</div>` : ''}</td>
+          <td class="num">${rupiah(qty * p.buyPrice)}</td>
           <td class="actions">
             <button class="btn btn-sm" data-adj="${p.id}">Sesuaikan Stok</button>
             <button class="btn btn-sm" data-edit="${p.id}">Edit</button>
@@ -578,11 +619,12 @@
       }).join('') : `<tr><td colspan="9" class="empty">${state.products.length ? 'Tidak ada barang yang cocok.' : 'Belum ada barang. Klik "+ Tambah Barang" untuk memulai.'}</td></tr>`;
     };
     draw();
-    ['q', 'cat', 'stockFilter'].forEach((id) => $('#' + id).addEventListener('input', draw));
+    ['q', 'cat', 'stockFilter', 'whf'].forEach((id) => $('#' + id) && $('#' + id).addEventListener('input', draw));
     $('#addBtn').onclick = () => productForm();
     $('#exportBtn').onclick = () => {
-      const rows = [['SKU', 'Nama', 'Kategori', 'Satuan', 'Harga Beli', 'Harga Jual', 'Stok', 'Stok Minimum', 'Nilai Stok']];
-      state.products.forEach((p) => rows.push([p.sku, p.name, p.category, p.unit, p.buyPrice, p.sellPrice, p.stock, p.minStock, p.stock * p.buyPrice]));
+      const whs = multiWh() ? warehouses() : [];
+      const rows = [['SKU', 'Barcode', 'Nama', 'Kategori', 'Satuan', 'Harga Beli', 'Harga Jual', 'Stok Total', ...whs.map((w) => 'Stok ' + w.name), 'Stok Minimum', 'Nilai Stok']];
+      state.products.forEach((p) => rows.push([p.sku, p.barcode || '', p.name, p.category, p.unit, p.buyPrice, p.sellPrice, p.stock, ...whs.map((w) => stockAt(p, w.id)), p.minStock, p.stock * p.buyPrice]));
       downloadFile('data-barang.csv', toCSV(rows), 'text/csv');
     };
     $('#rows').onclick = (e) => {
@@ -615,7 +657,7 @@
         <div class="full"><label>Kategori</label><input name="category" value="${esc(p.category)}" list="catList"><datalist id="catList">${cats.map((c) => `<option value="${esc(c)}">`).join('')}</datalist></div>
         <div><label>Harga Beli (modal)</label><input name="buyPrice" type="number" min="0" step="any" value="${p.buyPrice}"></div>
         <div><label>Harga Jual</label><input name="sellPrice" type="number" min="0" step="any" value="${p.sellPrice}"></div>
-        ${isNew ? `<div><label>Stok Awal</label><input name="stock" type="number" min="0" step="any" value="0"></div>` : ''}
+        ${isNew ? `<div><label>Stok Awal</label><input name="stock" type="number" min="0" step="any" value="0"></div>${whSelect('warehouseId', defaultWh(), 'Gudang stok awal')}` : ''}
         <div><label>Stok Minimum (peringatan)</label><input name="minStock" type="number" min="0" step="any" value="${p.minStock}"></div>
         <div class="full form-actions"><button type="button" class="btn" data-close>Batal</button><button class="btn btn-primary">Simpan</button></div>
       </form>`, (root) => {
@@ -628,9 +670,11 @@
         if (barcode && state.products.some((x) => x.barcode === barcode && x.id !== p.id)) return toast('Barcode sudah dipakai barang lain.', 'error');
         const data = { sku, barcode, name: fd.name.trim(), category: fd.category.trim(), unit: fd.unit.trim(), buyPrice: num(fd.buyPrice), sellPrice: num(fd.sellPrice), minStock: num(fd.minStock) };
         if (isNew) {
-          const np = Object.assign({ id: uid(), stock: num(fd.stock) }, data);
+          const np = Object.assign({ id: uid(), stock: 0, stocks: {} }, data);
+          const wh = fd.warehouseId || defaultWh();
+          changeStock(np, wh, num(fd.stock));
           state.products.push(np);
-          if (np.stock > 0) addMovement(np.id, 'in', np.stock, today(), '', 'Stok awal');
+          if (np.stock > 0) addMovement(np.id, 'in', np.stock, today(), '', 'Stok awal', wh);
         } else {
           Object.assign(p, data);
         }
@@ -639,10 +683,12 @@
     });
   }
 
-  function adjustForm(p) {
+  function adjustForm(p, wh) {
+    wh = wh || defaultWh();
     openModal('Sesuaikan Stok: ' + p.name, `
       <form id="f" class="form-grid">
-        <div class="full muted">Stok saat ini: <strong>${fmtNum(p.stock)} ${esc(p.unit)}</strong>. Gunakan untuk stok opname, barang rusak/hilang, atau koreksi.</div>
+        ${whSelect('warehouseId', wh, 'Gudang')}
+        <div class="full muted">Stok ${multiWh() ? 'di gudang ini' : 'saat ini'}: <strong id="curStock">${fmtNum(stockAt(p, wh))} ${esc(p.unit)}</strong>. Gunakan untuk stok opname, barang rusak/hilang, atau koreksi.</div>
         <div><label>Jenis</label><select name="type">
           <option value="in">Tambah stok (+)</option><option value="out">Kurangi stok (−)</option><option value="set">Set stok fisik (opname)</option></select></div>
         <div><label>Jumlah</label><input name="qty" type="number" min="0" step="any" required></div>
@@ -650,21 +696,25 @@
         <div><label>Keterangan</label><input name="note" placeholder="mis. Barang rusak"></div>
         <div class="full form-actions"><button type="button" class="btn" data-close>Batal</button><button class="btn btn-primary">Simpan</button></div>
       </form>`, (root) => {
+      const whIn = $('[name=warehouseId]', root);
+      if (whIn) whIn.onchange = () => ($('#curStock', root).textContent = fmtNum(stockAt(p, whIn.value)) + ' ' + p.unit);
       $('#f', root).onsubmit = (e) => {
         e.preventDefault();
         const fd = Object.fromEntries(new FormData(e.target));
+        const w = fd.warehouseId || wh;
+        const cur = stockAt(p, w);
         let qty = num(fd.qty);
         let type = fd.type;
         if (type === 'set') {
-          const diff = qty - p.stock;
+          const diff = qty - cur;
           if (diff === 0) { closeModal(); return; }
           type = diff > 0 ? 'in' : 'out';
           qty = Math.abs(diff);
           fd.note = fd.note || 'Stok opname';
         }
-        if (type === 'out' && qty > p.stock) return toast('Jumlah melebihi stok yang ada.', 'error');
-        p.stock += type === 'in' ? qty : -qty;
-        addMovement(p.id, type === 'in' ? 'adj-in' : 'adj-out', qty, fd.date, '', fd.note || 'Penyesuaian');
+        if (type === 'out' && qty > cur) return toast('Jumlah melebihi stok yang ada.', 'error');
+        changeStock(p, w, type === 'in' ? qty : -qty);
+        addMovement(p.id, type === 'in' ? 'adj-in' : 'adj-out', qty, fd.date, '', fd.note || 'Penyesuaian', w);
         save(); closeModal(); render(); toast('Stok diperbarui');
       };
     });
@@ -678,17 +728,18 @@
       <div class="toolbar">
         <select id="pf"><option value="">Semua barang</option>${state.products.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select>
         <select id="tf"><option value="">Semua jenis</option><option value="in">Masuk</option><option value="out">Keluar</option></select>
+        ${multiWh() ? `<select id="wf"><option value="">Semua gudang</option>${warehouses().map((w) => `<option value="${w.id}">${esc(w.name)}</option>`).join('')}</select>` : ''}
         <input type="date" id="from"><span class="muted">s/d</span><input type="date" id="to">
       </div>
       <div class="table-wrap"><table>
-        <thead><tr><th>Tanggal</th><th>Barang</th><th>Jenis</th><th class="num">Jumlah</th><th>Referensi</th><th>Keterangan</th></tr></thead>
+        <thead><tr><th>Tanggal</th><th>Barang</th>${multiWh() ? '<th>Gudang</th>' : ''}<th>Jenis</th><th class="num">Jumlah</th><th>Referensi</th><th>Keterangan</th></tr></thead>
         <tbody id="rows"></tbody>
       </table></div>`;
-    const labels = { in: ['Masuk', 'badge-green'], out: ['Keluar', 'badge-red'], 'adj-in': ['Penyesuaian +', 'badge-blue'], 'adj-out': ['Penyesuaian −', 'badge-yellow'] };
+    const labels = { in: ['Masuk', 'badge-green'], out: ['Keluar', 'badge-red'], 'adj-in': ['Penyesuaian +', 'badge-blue'], 'adj-out': ['Penyesuaian −', 'badge-yellow'], 'trf-in': ['Transfer masuk', 'badge-blue'], 'trf-out': ['Transfer keluar', 'badge-yellow'] };
     const draw = () => {
-      const pf = $('#pf').value, tf = $('#tf').value, from = $('#from').value, to = $('#to').value;
+      const pf = $('#pf').value, tf = $('#tf').value, from = $('#from').value, to = $('#to').value, wf = $('#wf') ? $('#wf').value : '';
       const list = state.movements.filter((m) =>
-        (!pf || m.productId === pf) &&
+        (!pf || m.productId === pf) && (!wf || m.warehouseId === wf) &&
         (!tf || m.type.endsWith(tf)) &&
         (!from || m.date >= from) && (!to || m.date <= to)
       ).sort((a, b) => (b.date + b.id).localeCompare(a.date + a.id));
@@ -696,12 +747,300 @@
         const p = product(m.productId);
         const [lbl, cls] = labels[m.type] || [m.type, ''];
         const sign = m.type.endsWith('in') ? '+' : '−';
-        return `<tr><td>${fmtDate(m.date)}</td><td>${esc(p ? p.name : '(dihapus)')}</td><td><span class="badge ${cls}">${lbl}</span></td>
+        return `<tr><td>${fmtDate(m.date)}</td><td>${esc(p ? p.name : '(dihapus)')}</td>${multiWh() ? `<td>${esc(whName(m.warehouseId))}</td>` : ''}<td><span class="badge ${cls}">${lbl}</span></td>
           <td class="num">${sign}${fmtNum(m.qty)} ${esc(p ? p.unit : '')}</td><td>${esc(m.ref) || '-'}</td><td>${esc(m.note)}</td></tr>`;
-      }).join('') : '<tr><td colspan="6" class="empty">Belum ada mutasi stok.</td></tr>';
+      }).join('') : `<tr><td colspan="${multiWh() ? 7 : 6}" class="empty">Belum ada mutasi stok.</td></tr>`;
     };
     draw();
-    ['pf', 'tf', 'from', 'to'].forEach((id) => $('#' + id).addEventListener('input', draw));
+    ['pf', 'tf', 'wf', 'from', 'to'].forEach((id) => $('#' + id) && $('#' + id).addEventListener('input', draw));
+  }
+
+  // =========================================================
+  // GUDANG
+  // =========================================================
+  function renderWarehouses(el) {
+    const whs = warehouses();
+    el.innerHTML = `
+      <div class="toolbar"><span class="muted">Kelola gudang, toko/cabang, atau rak penyimpanan. Stok setiap barang dicatat per lokasi.</span>
+        <span class="spacer"></span><a class="btn" href="#transfer">🔁 Transfer Stok</a><button class="btn btn-primary" id="addWh">+ Tambah Gudang</button></div>
+      <div class="grid grid-4">${whs.map((w) => {
+        const items = state.products.filter((p) => stockAt(p, w.id) > 0);
+        return `<div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:start;gap:8px">
+            <div><div style="font-weight:700;font-size:15px">${esc(w.name)}</div><div class="muted" style="font-size:12px">${esc(w.code || '')}${w.address ? ' · ' + esc(w.address) : ''}</div></div>
+            ${w.isDefault ? '<span class="badge badge-blue">Default</span>' : ''}${w.id === posWh() ? '<span class="badge badge-green">Kasir</span>' : ''}
+          </div>
+          <div class="stat-value" style="font-size:20px">${rupiah(inventoryValue(w.id))}</div>
+          <div class="stat-sub">${items.length} jenis barang · ${fmtNum(items.reduce((a, p) => a + stockAt(p, w.id), 0))} unit</div>
+          <div class="toolbar" style="margin:12px 0 0">
+            <button class="btn btn-sm" data-edit="${w.id}">Edit</button>
+            ${w.isDefault ? '' : `<button class="btn btn-sm" data-def="${w.id}">Jadikan default</button>`}
+            ${w.isDefault ? '' : `<button class="btn btn-sm" data-del="${w.id}">Hapus</button>`}
+          </div>
+        </div>`;
+      }).join('')}</div>
+
+      <div class="card mt">
+        <div class="toolbar"><h3 style="margin:0">Stok per Gudang</h3><span class="spacer"></span>
+          <input type="search" id="mq" placeholder="Cari barang…">
+          <label style="margin:0;display:flex;gap:6px;align-items:center;color:var(--text)"><input type="checkbox" id="mlow" style="width:auto">Hanya stok menipis</label>
+          <button class="btn btn-sm" id="mcsv">⬇ CSV</button></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Barang</th>${whs.map((w) => `<th class="num">${esc(w.name)}</th>`).join('')}<th class="num">Total</th><th class="num">Minimum</th><th></th></tr></thead>
+          <tbody id="mrows"></tbody>
+        </table></div>
+        <div class="muted" style="font-size:12px;margin-top:8px">Stok minimum berlaku untuk total semua gudang. Klik angka untuk menyesuaikan stok di gudang tersebut.</div>
+      </div>`;
+
+    const draw = () => {
+      const q = $('#mq').value.toLowerCase(), low = $('#mlow').checked;
+      const list = state.products.filter((p) => (!q || p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q)) && (!low || p.stock <= p.minStock))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      $('#mrows').innerHTML = list.length ? list.map((p) => `<tr>
+        <td><strong>${esc(p.name)}</strong><div class="muted" style="font-size:11px">${esc(p.sku)}</div></td>
+        ${whs.map((w) => { const q2 = stockAt(p, w.id); return `<td class="num"><button class="cell-btn ${q2 <= 0 ? 'muted' : ''}" data-adj="${p.id}" data-wh="${w.id}">${fmtNum(q2)}</button></td>`; }).join('')}
+        <td class="num"><span class="badge ${p.stock <= 0 ? 'badge-red' : p.stock <= p.minStock ? 'badge-yellow' : 'badge-green'}">${fmtNum(p.stock)} ${esc(p.unit)}</span></td>
+        <td class="num muted">${fmtNum(p.minStock)}</td>
+        <td class="actions">${whs.length > 1 && p.stock > 0 ? `<button class="btn btn-sm" data-trf="${p.id}">Transfer</button>` : ''}</td>
+      </tr>`).join('') : `<tr><td colspan="${whs.length + 4}" class="empty">Tidak ada barang.</td></tr>`;
+    };
+    draw();
+    $('#mq').oninput = draw; $('#mlow').onchange = draw;
+    $('#mrows').onclick = (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      if (b.dataset.adj) adjustForm(product(b.dataset.adj), b.dataset.wh);
+      if (b.dataset.trf) {
+        const p = product(b.dataset.trf);
+        const from = warehouses().filter((w) => stockAt(p, w.id) > 0).sort((a, c) => stockAt(p, c.id) - stockAt(p, a.id))[0];
+        transferForm({ from: from.id, items: [{ productId: p.id, qty: '' }] });
+      }
+    };
+    $('#mcsv').onclick = () => {
+      const rows = [['SKU', 'Barang', ...whs.map((w) => w.name), 'Total', 'Minimum']];
+      state.products.forEach((p) => rows.push([p.sku, p.name, ...whs.map((w) => stockAt(p, w.id)), p.stock, p.minStock]));
+      downloadFile('stok-per-gudang.csv', toCSV(rows), 'text/csv');
+    };
+    $('#addWh').onclick = () => warehouseForm();
+    el.querySelector('.grid').onclick = (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      const w = warehouse(b.dataset.edit || b.dataset.def || b.dataset.del);
+      if (b.dataset.edit) warehouseForm(w);
+      if (b.dataset.def) { state.warehouses.forEach((x) => (x.isDefault = x.id === w.id)); save(); render(); toast(w.name + ' jadi gudang default'); }
+      if (b.dataset.del) {
+        const left = state.products.filter((p) => stockAt(p, w.id) !== 0);
+        if (left.length) return toast(`Masih ada stok ${left.length} barang di ${w.name}. Pindahkan dulu lewat Transfer Stok.`, 'error');
+        if (held.some((h) => heldWh(h) === w.id)) return toast('Masih ada transaksi kasir ditahan di gudang ini.', 'error');
+        if (!confirm(`Hapus ${w.name}? Riwayat transaksinya tetap tersimpan.`)) return;
+        w.deleted = true; w.isDefault = false;
+        if (state.settings.posWarehouse === w.id) state.settings.posWarehouse = '';
+        save(); render(); toast(w.name + ' dihapus');
+      }
+    };
+  }
+
+  function warehouseForm(w) {
+    const isNew = !w;
+    w = w || { name: '', code: '', address: '' };
+    openModal(isNew ? 'Tambah Gudang / Lokasi' : 'Edit Gudang', `
+      <form id="wf" class="form-grid">
+        <div class="full"><label>Nama</label><input name="name" value="${esc(w.name)}" required placeholder="mis. Toko Depan, Gudang Belakang, Cabang Cimahi"></div>
+        <div><label>Kode singkat</label><input name="code" value="${esc(w.code)}" maxlength="6" placeholder="mis. TKO"></div>
+        <div><label>Alamat (opsional)</label><input name="address" value="${esc(w.address)}"></div>
+        <div class="full form-actions"><button type="button" class="btn" data-close>Batal</button><button class="btn btn-primary">Simpan</button></div>
+      </form>`, (root) => {
+      $('#wf', root).onsubmit = (e) => {
+        e.preventDefault();
+        const fd = Object.fromEntries(new FormData(e.target));
+        const name = fd.name.trim();
+        if (warehouses().some((x) => x.name.toLowerCase() === name.toLowerCase() && x.id !== w.id)) return toast('Nama gudang sudah dipakai.', 'error');
+        const code = (fd.code.trim() || name.replace(/[^A-Za-z]/g, '').slice(0, 3)).toUpperCase();
+        if (isNew) state.warehouses.push({ id: uid(), name, code, address: fd.address.trim(), isDefault: false });
+        else Object.assign(w, { name, code, address: fd.address.trim() });
+        save(); closeModal(); render(); toast('Gudang disimpan');
+      };
+    });
+  }
+
+  // =========================================================
+  // TRANSFER STOK
+  // =========================================================
+  function renderTransfers(el) {
+    if (!multiWh()) {
+      el.innerHTML = `<div class="card" style="max-width:560px"><h3>Transfer stok butuh minimal 2 gudang</h3>
+        <p class="muted">Tambahkan gudang atau lokasi lain (misalnya "Toko Depan" dan "Gudang Belakang"), lalu pindahkan stok antar lokasi dari sini.</p>
+        <a class="btn btn-primary" href="#gudang">Kelola Gudang</a></div>`;
+      return;
+    }
+    el.innerHTML = `
+      <div class="toolbar">
+        <input type="search" id="q" placeholder="Cari no. / barang…">
+        <select id="wf"><option value="">Semua gudang</option>${warehouses().map((w) => `<option value="${w.id}">${esc(w.name)}</option>`).join('')}</select>
+        <input type="date" id="from"><span class="muted">s/d</span><input type="date" id="to">
+        <span class="spacer"></span>
+        <button class="btn btn-primary" id="addBtn">+ Transfer Baru</button>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>No.</th><th>Tanggal</th><th>Dari</th><th></th><th>Ke</th><th>Barang</th><th class="num">Total Unit</th><th>Catatan</th><th></th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table></div>`;
+    const draw = () => {
+      const q = $('#q').value.toLowerCase(), wf = $('#wf').value, from = $('#from').value, to = $('#to').value;
+      const list = state.transfers.filter((t) =>
+        (!q || t.no.toLowerCase().includes(q) || t.items.some((i) => i.name.toLowerCase().includes(q))) &&
+        (!wf || t.from === wf || t.to === wf) && (!from || t.date >= from) && (!to || t.date <= to)
+      ).sort((a, b) => (b.date + b.no).localeCompare(a.date + a.no));
+      $('#rows').innerHTML = list.length ? list.map((t) => `<tr>
+        <td><strong>${esc(t.no)}</strong></td><td>${fmtDate(t.date)}</td><td>${esc(whName(t.from))}</td><td class="muted">→</td><td>${esc(whName(t.to))}</td>
+        <td style="white-space:normal;max-width:320px;font-size:12px">${t.items.map((i) => `${esc(i.name)} ×${fmtNum(i.qty)}`).join(', ')}</td>
+        <td class="num">${fmtNum(t.items.reduce((a, i) => a + i.qty, 0))}</td><td>${esc(t.note)}</td>
+        <td class="actions"><button class="btn btn-sm" data-view="${t.id}">Lihat</button><button class="btn btn-sm" data-del="${t.id}">Hapus</button></td>
+      </tr>`).join('') : '<tr><td colspan="9" class="empty">Belum ada transfer stok.</td></tr>';
+    };
+    draw();
+    ['q', 'wf', 'from', 'to'].forEach((id) => $('#' + id).addEventListener('input', draw));
+    $('#addBtn').onclick = () => transferForm();
+    $('#rows').onclick = (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      const t = state.transfers.find((x) => x.id === (b.dataset.view || b.dataset.del));
+      if (b.dataset.view) viewTransfer(t);
+      if (b.dataset.del) deleteTransfer(t);
+    };
+  }
+
+  function transferForm(preset = {}) {
+    const whs = warehouses();
+    const from0 = preset.from || defaultWh();
+    const to0 = (whs.find((w) => w.id !== from0) || whs[0]).id;
+    const options = (wh) => '<option value="">— pilih barang —</option>' + state.products.filter((p) => stockAt(p, wh) > 0).sort((a, b) => a.name.localeCompare(b.name))
+      .map((p) => `<option value="${p.id}">${esc(p.name)} — ada ${fmtNum(stockAt(p, wh))} ${esc(p.unit)}</option>`).join('');
+    openModal('Transfer Stok Baru', `
+      <form id="tf">
+        <div class="form-grid">
+          <div><label>Dari gudang</label><select name="from">${whs.map((w) => `<option value="${w.id}" ${w.id === from0 ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select></div>
+          <div><label>Ke gudang</label><select name="to">${whs.map((w) => `<option value="${w.id}" ${w.id === to0 ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select></div>
+          <div><label>Tanggal</label><input name="date" type="date" value="${today()}" required></div>
+          <div><label>Catatan</label><input name="note" placeholder="mis. Isi ulang etalase"></div>
+        </div>
+        <div class="table-wrap mt"><table class="items-table">
+          <thead><tr><th style="width:60%">Barang</th><th class="num">Jumlah</th><th class="num">Sisa di asal</th><th></th></tr></thead>
+          <tbody id="titems"></tbody>
+        </table></div>
+        <div class="toolbar mt"><button type="button" class="btn btn-sm" id="taddRow">+ Tambah baris</button>
+          <button type="button" class="btn btn-sm" id="tlow" title="Isi otomatis barang yang stoknya di gudang tujuan di bawah minimum">⚡ Isi barang yang menipis di tujuan</button></div>
+        <div class="form-actions"><button type="button" class="btn" data-close>Batal</button><button class="btn btn-primary">🔁 Simpan Transfer</button></div>
+      </form>`, (root) => {
+      const tbody = $('#titems', root);
+      const fromSel = $('[name=from]', root), toSel = $('[name=to]', root);
+      const addRow = (pid = '', qty = '') => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td><select class="tpid">${options(fromSel.value)}</select></td>
+          <td><input class="tqty" type="number" min="0.01" step="any" value="${qty}" style="width:90px"></td>
+          <td class="num tleft muted">-</td><td><button type="button" class="icon-btn trm">✕</button></td>`;
+        tbody.appendChild(tr);
+        $('.tpid', tr).value = pid;
+        upd(tr);
+      };
+      const upd = (tr) => {
+        const p = product($('.tpid', tr).value);
+        $('.tleft', tr).textContent = p ? fmtNum(stockAt(p, fromSel.value) - num($('.tqty', tr).value)) + ' ' + p.unit : '-';
+        $('.tleft', tr).classList.toggle('text-red', !!p && num($('.tqty', tr).value) > stockAt(p, fromSel.value));
+      };
+      (preset.items && preset.items.length ? preset.items : [{}]).forEach((i) => addRow(i.productId || '', i.qty || ''));
+      fromSel.onchange = () => {
+        if (fromSel.value === toSel.value) toSel.value = (whs.find((w) => w.id !== fromSel.value) || {}).id;
+        $$('tr', tbody).forEach((tr) => { const v = $('.tpid', tr).value; $('.tpid', tr).innerHTML = options(fromSel.value); $('.tpid', tr).value = v; upd(tr); });
+      };
+      tbody.addEventListener('input', (e) => upd(e.target.closest('tr')));
+      tbody.addEventListener('click', (e) => { if (e.target.classList.contains('trm') && $$('tr', tbody).length > 1) e.target.closest('tr').remove(); });
+      $('#taddRow', root).onclick = () => addRow();
+      $('#tlow', root).onclick = () => {
+        // tujuan: penuhi hingga 2× stok minimum, sebatas yang tersedia di gudang asal
+        const picks = state.products.map((p) => {
+          const need = p.minStock * 2 - stockAt(p, toSel.value);
+          return [p, Math.min(need, stockAt(p, fromSel.value))];
+        }).filter(([, q]) => q > 0);
+        if (!picks.length) return toast('Tidak ada barang menipis yang bisa diisi dari ' + whName(fromSel.value) + '.', 'error');
+        tbody.innerHTML = '';
+        picks.forEach(([p, q]) => addRow(p.id, Math.floor(q) || q));
+        toast(picks.length + ' barang ditambahkan');
+      };
+      $('#tf', root).onsubmit = (e) => {
+        e.preventDefault();
+        const fd = Object.fromEntries(new FormData(e.target));
+        if (fd.from === fd.to) return toast('Gudang asal dan tujuan harus berbeda.', 'error');
+        const map = new Map();
+        $$('tr', tbody).forEach((tr) => {
+          const pid = $('.tpid', tr).value, qty = num($('.tqty', tr).value);
+          if (pid && qty > 0) map.set(pid, (map.get(pid) || 0) + qty);
+        });
+        if (!map.size) return toast('Isi minimal satu barang dan jumlahnya.', 'error');
+        for (const [pid, qty] of map) {
+          const p = product(pid);
+          if (qty > stockAt(p, fd.from)) return toast(`Stok "${p.name}" di ${whName(fd.from)} hanya ${fmtNum(stockAt(p, fd.from))}.`, 'error');
+          if (fd.from === posWh() && qty > stockAt(p, fd.from) - heldQty(pid, fd.from)) return toast(`Sebagian stok "${p.name}" sedang dipesan transaksi kasir yang ditahan.`, 'error');
+        }
+        const t = createTransfer(fd.date, fd.from, fd.to, [...map].map(([productId, qty]) => ({ productId, qty })), fd.note.trim());
+        save(); closeModal(); render(); toast('Transfer ' + t.no + ' tersimpan');
+        viewTransfer(t);
+      };
+    }, true);
+  }
+
+  function createTransfer(date, from, to, items, note) {
+    state.counters.transfer = (state.counters.transfer || 0) + 1;
+    const no = 'TRF-' + date.slice(0, 7).replace('-', '') + '-' + pad(state.counters.transfer);
+    const t = { id: uid(), no, date, from, to, note: note || '', items: [] };
+    items.forEach(({ productId, qty }) => {
+      const p = product(productId);
+      changeStock(p, from, -qty);
+      changeStock(p, to, qty);
+      addMovement(p.id, 'trf-out', qty, date, no, 'Transfer ke ' + whName(to), from);
+      addMovement(p.id, 'trf-in', qty, date, no, 'Transfer dari ' + whName(from), to);
+      t.items.push({ productId: p.id, name: p.name, unit: p.unit, qty });
+    });
+    state.transfers.push(t);
+    return t;
+  }
+
+  function deleteTransfer(t) {
+    for (const i of t.items) {
+      const p = product(i.productId);
+      if (p && stockAt(p, t.to) < i.qty) return toast(`Tidak bisa dibatalkan: stok "${p.name}" di ${whName(t.to)} sudah terpakai.`, 'error');
+    }
+    if (!confirm(`Batalkan ${t.no}? Stok dikembalikan ke ${whName(t.from)}.`)) return;
+    t.items.forEach((i) => { const p = product(i.productId); if (p) { changeStock(p, t.to, -i.qty); changeStock(p, t.from, i.qty); } });
+    state.movements = state.movements.filter((m) => m.ref !== t.no);
+    state.transfers = state.transfers.filter((x) => x.id !== t.id);
+    save(); render(); toast(t.no + ' dibatalkan');
+  }
+
+  /** Detail transfer + cetak surat jalan. */
+  function viewTransfer(t) {
+    const s = state.settings;
+    const fromW = warehouse(t.from) || {}, toW = warehouse(t.to) || {};
+    openModal('Transfer ' + t.no, `
+      <div class="print-area">
+        <div style="display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap;align-items:center">
+          <div style="display:flex;gap:12px;align-items:center">${s.logo ? `<img src="${s.logo}" alt="" class="inv-logo">` : ''}
+            <div><strong style="font-size:18px">${esc(s.name)}</strong><br><span class="muted">${esc(s.address)}</span></div></div>
+          <div style="text-align:right"><strong>SURAT JALAN / TRANSFER STOK</strong><br>${esc(t.no)}<br>${fmtDate(t.date)}</div>
+        </div>
+        <div class="form-grid mt" style="grid-template-columns:1fr 1fr">
+          <div class="card" style="padding:10px"><div class="muted" style="font-size:12px">Dari</div><strong>${esc(whName(t.from))}</strong><div class="muted" style="font-size:12px">${esc(fromW.address || '')}</div></div>
+          <div class="card" style="padding:10px"><div class="muted" style="font-size:12px">Ke</div><strong>${esc(whName(t.to))}</strong><div class="muted" style="font-size:12px">${esc(toW.address || '')}</div></div>
+        </div>
+        <div class="table-wrap mt"><table>
+          <thead><tr><th>No.</th><th>Barang</th><th class="num">Jumlah</th><th>Diterima (cek)</th></tr></thead>
+          <tbody>${t.items.map((i, k) => `<tr><td>${k + 1}</td><td>${esc(i.name)}</td><td class="num">${fmtNum(i.qty)} ${esc(i.unit)}</td><td>☐</td></tr>`).join('')}</tbody>
+        </table></div>
+        ${t.note ? `<p class="muted">Catatan: ${esc(t.note)}</p>` : ''}
+        <div class="sign-row">${['Dikirim oleh', 'Dibawa oleh', 'Diterima oleh'].map((l) => `<div><div>${l}</div><div style="height:56px"></div><div>(____________________)</div></div>`).join('')}</div>
+      </div>
+      <div class="form-actions no-print"><button class="btn" data-close>Tutup</button><button class="btn btn-primary" id="printBtn">🖨 Cetak Surat Jalan</button></div>`,
+    (root) => { $('#printBtn', root).onclick = () => printHTML($('.print-area', root).outerHTML); });
   }
 
   // =========================================================
@@ -767,13 +1106,16 @@
 
   function invoiceForm(kind) {
     const isSale = kind === 'sale';
-    const productOptions = state.products.slice().sort((a, b) => a.name.localeCompare(b.name))
-      .map((p) => `<option value="${p.id}">${esc(p.name)} (${esc(p.sku)}) — stok ${fmtNum(p.stock)}</option>`).join('');
+    const startWh = isSale ? posWh() : defaultWh();
+    const optionsFor = (wh) => state.products.slice().sort((a, b) => a.name.localeCompare(b.name))
+      .map((p) => `<option value="${p.id}">${esc(p.name)} (${esc(p.sku)}) — stok ${fmtNum(stockAt(p, wh))}</option>`).join('');
+    let productOptions = optionsFor(startWh);
     openModal(isSale ? 'Penjualan Baru' : 'Pembelian Baru', `
       <form id="f">
         <div class="form-grid">
           <div><label>Tanggal</label><input name="date" type="date" value="${today()}" required></div>
           <div><label>${isSale ? 'Pelanggan' : 'Pemasok'}</label><input name="party" placeholder="${isSale ? 'Umum' : 'Nama pemasok'}" list="partyList" autocomplete="off">${partyDatalist(isSale ? 'sale' : 'purchase')}</div>
+          ${whSelect('warehouseId', startWh, isSale ? 'Ambil stok dari gudang' : 'Masukkan ke gudang')}
         </div>
         <div class="table-wrap mt"><table class="items-table">
           <thead><tr><th style="width:45%">Barang</th><th class="num">Qty</th><th class="num">Harga</th><th class="num">Subtotal</th><th></th></tr></thead>
@@ -798,6 +1140,11 @@
         <div class="form-actions"><button type="button" class="btn" data-close>Batal</button><button class="btn btn-primary">Simpan ${isSale ? 'Penjualan' : 'Pembelian'}</button></div>
       </form>`, (root) => {
       const tbody = $('#items', root);
+      const whIn = $('[name=warehouseId]', root);
+      if (whIn) whIn.onchange = () => {
+        productOptions = optionsFor(whIn.value);
+        $$('.pid', tbody).forEach((sel) => { const v = sel.value; sel.innerHTML = '<option value="">— pilih barang —</option>' + productOptions; sel.value = v; });
+      };
       const addRow = () => {
         const tr = document.createElement('tr');
         tr.innerHTML = `<td><select class="pid" required><option value="">— pilih barang —</option>${productOptions}</select></td>
@@ -882,8 +1229,9 @@
         const items = [...map.values()];
         if (!items.length) return toast('Tambahkan minimal satu barang.', 'error');
 
+        const wh = fd.warehouseId || startWh;
         if (isSale) {
-          const problem = stockProblem(items);
+          const problem = stockProblem(items, wh);
           if (problem) return toast(problem, 'error');
         }
 
@@ -904,7 +1252,7 @@
         if (fd.phone) setPhone(fd.party, fd.phone);
         const inv = commitInvoice(kind, {
           date: fd.date, party: fd.party.trim(), items, discount, method: fd.method, credit, paidNow,
-          dueDate: fd.dueDate, note: fd.note,
+          dueDate: fd.dueDate, note: fd.note, warehouseId: wh,
         });
         const no = inv.no;
         save(); closeModal(); render();
@@ -915,13 +1263,14 @@
   }
 
   /** Pesan galat jika stok tidak cukup untuk daftar item {productId, qty}. */
-  function stockProblem(items) {
+  function stockProblem(items, wh) {
     const need = {};
     items.forEach((i) => (need[i.productId] = (need[i.productId] || 0) + i.qty));
     for (const pid in need) {
       const p = product(pid);
       if (!p) return 'Barang tidak ditemukan.';
-      if (need[pid] > p.stock) return `Stok "${p.name}" tidak cukup (tersisa ${fmtNum(p.stock)}).`;
+      const have = stockAt(p, wh);
+      if (need[pid] > have) return `Stok "${p.name}" tidak cukup${wh && multiWh() ? ' di ' + whName(wh) : ''} (tersisa ${fmtNum(have)}).`;
     }
     return '';
   }
@@ -935,19 +1284,20 @@
     state.counters[kind] = (state.counters[kind] || 0) + 1;
     const no = (isSale ? 'INV-' : 'PO-') + o.date.slice(0, 7).replace('-', '') + '-' + pad(state.counters[kind]);
     const party = (o.party || '').trim();
+    const wh = o.warehouseId || defaultWh();
     const items = o.items.map((i) => {
       const p = product(i.productId);
       const item = { productId: p.id, name: p.name, unit: p.unit, qty: i.qty, price: i.price };
       if (isSale) {
         item.cost = p.buyPrice; // HPP saat transaksi
-        p.stock -= i.qty;
-        addMovement(p.id, 'out', i.qty, o.date, no, (o.extra && o.extra.pos ? 'Penjualan kasir' : 'Penjualan') + (party ? ' ke ' + party : ''));
+        changeStock(p, wh, -i.qty);
+        addMovement(p.id, 'out', i.qty, o.date, no, (o.extra && o.extra.pos ? 'Penjualan kasir' : 'Penjualan') + (party ? ' ke ' + party : ''), wh);
       } else {
         // Harga pokok rata-rata tertimbang (average cost)
         const base = Math.max(p.stock, 0);
         p.buyPrice = base + i.qty > 0 ? (base * p.buyPrice + i.qty * i.price) / (base + i.qty) : i.price;
-        p.stock += i.qty;
-        addMovement(p.id, 'in', i.qty, o.date, no, 'Pembelian' + (party ? ' dari ' + party : ''));
+        changeStock(p, wh, i.qty);
+        addMovement(p.id, 'in', i.qty, o.date, no, 'Pembelian' + (party ? ' dari ' + party : ''), wh);
       }
       return item;
     });
@@ -958,7 +1308,7 @@
     const now = new Date();
     const inv = Object.assign({
       id: uid(), no, date: o.date, time: pad(now.getHours(), 2) + ':' + pad(now.getMinutes(), 2), party, items, subtotal, discount, total,
-      method: o.credit ? 'Tempo' : o.method, dueDate: o.credit && paidNow < total ? o.dueDate : '', note: o.note || '', payments: [],
+      method: o.credit ? 'Tempo' : o.method, dueDate: o.credit && paidNow < total ? o.dueDate : '', note: o.note || '', payments: [], warehouseId: wh,
     }, o.extra || {});
     (isSale ? state.sales : state.purchases).push(inv);
     if (paidNow > 0) {
@@ -978,7 +1328,7 @@
             <div><strong style="font-size:18px">${esc(s.name)}</strong><br><span class="muted">${esc(s.address)}${s.phone ? '<br>' + esc(s.phone) : ''}</span></div></div>
           <div style="text-align:right"><strong>${isSale ? 'FAKTUR PENJUALAN' : 'BUKTI PEMBELIAN'}</strong><br>${esc(inv.no)}<br>${fmtDate(inv.date)}</div>
         </div>
-        <p>${isSale ? 'Kepada' : 'Pemasok'}: <strong>${esc(inv.party) || 'Umum'}</strong></p>
+        <p>${isSale ? 'Kepada' : 'Pemasok'}: <strong>${esc(inv.party) || 'Umum'}</strong>${multiWh() ? `<span class="muted no-print"> · ${isSale ? 'dari' : 'ke'} ${esc(whName(inv.warehouseId))}</span>` : ''}</p>
         <div class="table-wrap"><table>
           <thead><tr><th>Barang</th><th class="num">Qty</th><th class="num">Harga</th><th class="num">Subtotal</th></tr></thead>
           <tbody>${inv.items.map((i) => `<tr><td>${esc(i.name)}</td><td class="num">${fmtNum(i.qty)} ${esc(i.unit)}</td><td class="num">${rupiah(i.price)}</td><td class="num">${rupiah(i.qty * i.price)}</td></tr>`).join('')}</tbody>
@@ -1065,16 +1415,17 @@
 
   function deleteInvoice(kind, inv) {
     const isSale = kind === 'sale';
+    const wh = inv.warehouseId || defaultWh();
     if (!isSale) {
       for (const i of inv.items) {
         const p = product(i.productId);
-        if (p && p.stock < i.qty) return toast(`Tidak bisa dihapus: stok "${p.name}" sudah terpakai.`, 'error');
+        if (p && stockAt(p, wh) < i.qty) return toast(`Tidak bisa dihapus: stok "${p.name}" di ${whName(wh)} sudah terpakai atau dipindahkan.`, 'error');
       }
     }
     if (!confirm(`Hapus ${inv.no}? Stok dan kas akan dikembalikan.`)) return;
     inv.items.forEach((i) => {
       const p = product(i.productId);
-      if (p) p.stock += isSale ? i.qty : -i.qty;
+      if (p) changeStock(p, wh, isSale ? i.qty : -i.qty);
     });
     state.movements = state.movements.filter((m) => m.ref !== inv.no);
     state.transactions = state.transactions.filter((t) => t.ref !== inv.id);
@@ -1193,14 +1544,16 @@
   const HELD_KEY = STORAGE_KEY + '-pos-held';
   let held = (() => { try { return JSON.parse(localStorage.getItem(HELD_KEY) || '[]'); } catch (e) { return []; } })();
   const saveHeld = () => localStorage.setItem(HELD_KEY, JSON.stringify(held));
-  const heldQty = (pid) => held.reduce((a, h) => a + h.cart.items.filter((i) => i.productId === pid).reduce((b, i) => b + i.qty, 0), 0);
-  /** Stok yang masih bisa dijual = stok − yang dipesan transaksi ditahan. */
-  const available = (p) => Math.max(0, p.stock - heldQty(p.id));
+  const heldWh = (h) => h.warehouseId || defaultWh();
+  const heldQty = (pid, wh = posWh()) => held.filter((h) => heldWh(h) === wh)
+    .reduce((a, h) => a + h.cart.items.filter((i) => i.productId === pid).reduce((b, i) => b + i.qty, 0), 0);
+  /** Stok yang masih bisa dijual di lokasi kasir = stok lokasi − yang dipesan transaksi ditahan. */
+  const available = (p) => Math.max(0, stockAt(p, posWh()) - heldQty(p.id));
   const heldTotal = (h) => h.cart.items.reduce((a, i) => a + i.qty * i.price, 0);
 
   function holdCart(label) {
     if (!pos.items.length) return false;
-    held.push({ id: uid(), label: (label || '').trim() || pos.party.trim() || 'Pelanggan ' + (held.length + 1), time: new Date().toISOString(), cart: JSON.parse(JSON.stringify(pos)) });
+    held.push({ id: uid(), label: (label || '').trim() || pos.party.trim() || 'Pelanggan ' + (held.length + 1), time: new Date().toISOString(), warehouseId: posWh(), cart: JSON.parse(JSON.stringify(pos)) });
     saveHeld();
     resetCart();
     return true;
@@ -1213,6 +1566,10 @@
     held = held.filter((x) => x.id !== id);
     let swapped = false;
     if (pos.items.length) { holdCart(''); swapped = true; }
+    let movedWh = '';
+    if (heldWh(h) !== posWh() && warehouse(heldWh(h)) && !warehouse(heldWh(h)).deleted) {
+      state.settings.posWarehouse = heldWh(h); save(); movedWh = whName(heldWh(h));
+    }
     pos = Object.assign({ items: [], discount: '', party: '', method: 'Tunai', received: '' }, h.cart, { received: '' });
     // sesuaikan dengan stok terkini (barang bisa terhapus atau stok berubah sejak ditahan)
     const notes = [];
@@ -1224,7 +1581,7 @@
       return i.qty > 0;
     });
     saveHeld(); saveCart();
-    toast(`Melanjutkan "${h.label}"` + (swapped ? '; keranjang sebelumnya ditahan' : '') + (notes.length ? ' (' + notes.join(', ') + ')' : ''));
+    toast(`Melanjutkan "${h.label}"` + (movedWh ? '; lokasi kasir pindah ke ' + movedWh : '') + (swapped ? '; keranjang sebelumnya ditahan' : '') + (notes.length ? ' (' + notes.join(', ') + ')' : ''));
   }
 
   function holdModal() {
@@ -1251,7 +1608,7 @@
       <div class="table-wrap"><table>
         <thead><tr><th>Pembeli</th><th>Ditahan</th><th>Barang</th><th class="num">Total</th><th></th></tr></thead>
         <tbody>${held.map((h) => `<tr>
-          <td><strong>${esc(h.label)}</strong></td><td>${timeOf(h.time)}</td>
+          <td><strong>${esc(h.label)}</strong>${multiWh() ? `<div class="muted" style="font-size:11px">${esc(whName(heldWh(h)))}</div>` : ''}</td><td>${timeOf(h.time)}</td>
           <td style="white-space:normal;max-width:300px;font-size:12px">${h.cart.items.map((i) => { const p = product(i.productId); return esc(p ? p.name : '(dihapus)') + ' ×' + fmtNum(i.qty); }).join(', ')}</td>
           <td class="num">${rupiah(heldTotal(h))}</td>
           <td class="actions"><button class="btn btn-sm" data-hdel="${h.id}">Hapus</button><button class="btn btn-sm btn-primary" data-hres="${h.id}">Lanjutkan</button></td>
@@ -1323,6 +1680,7 @@
         <div class="pos-left">
           <div class="pos-search">
             <input id="posQ" type="search" placeholder="🔍 Scan barcode atau cari nama / SKU…  (F2)" autocomplete="off">
+            ${multiWh() ? `<select id="posWh" title="Lokasi stok kasir">${warehouses().map((w) => `<option value="${w.id}" ${w.id === posWh() ? 'selected' : ''}>📍 ${esc(w.name)}</option>`).join('')}</select>` : ''}
           </div>
           <div class="pos-cats" id="posCats">
             <button class="chip active" data-cat="">Semua</button>${cats.map((c) => `<button class="chip" data-cat="${esc(c)}">${esc(c)}</button>`).join('')}
@@ -1348,7 +1706,7 @@
           ${inCart ? `<span class="pos-badge">${fmtNum(inCart)}</span>` : ''}
           <span class="pos-item-name">${esc(p.name)}</span>
           <span class="pos-item-price">${rupiah(p.sellPrice)}</span>
-          <span class="pos-item-stock ${p.stock <= p.minStock ? 'text-red' : ''}">${left <= 0 ? (p.stock - inCart > 0 ? 'Dipesan (ditahan)' : 'Habis') : 'Stok ' + fmtNum(left) + ' ' + esc(p.unit)}</span>
+          <span class="pos-item-stock ${stockAt(p, posWh()) <= p.minStock ? 'text-red' : ''}">${left <= 0 ? (stockAt(p, posWh()) - inCart > 0 ? 'Dipesan (ditahan)' : 'Habis') : 'Stok ' + fmtNum(left) + ' ' + esc(p.unit)}</span>
         </button>`;
       }).join('') : `<div class="empty" style="grid-column:1/-1">${state.products.length ? 'Barang tidak ditemukan.' : 'Belum ada barang. Tambahkan di menu Data Barang.'}</div>`;
     };
@@ -1417,10 +1775,10 @@
       if (!pos.items.length) return;
       if (pos.method === 'Tunai' && tt.received < tt.total) { toast('Uang diterima kurang dari total.', 'error'); return $('#posCash') && $('#posCash').focus(); }
       const items = pos.items.filter((i) => i.qty > 0);
-      const problem = stockProblem(items);
+      const problem = stockProblem(items, posWh());
       if (problem) return toast(problem, 'error');
       const inv = commitInvoice('sale', {
-        date: today(), party: pos.party.trim(), items, discount: tt.discount, method: pos.method, credit: false,
+        date: today(), party: pos.party.trim(), items, discount: tt.discount, method: pos.method, credit: false, warehouseId: posWh(),
         extra: { pos: true, cash: { received: tt.received, change: tt.change } },
       });
       save();
@@ -1432,6 +1790,10 @@
     }
 
     $('#posQ').addEventListener('input', drawGrid);
+    if ($('#posWh')) $('#posWh').onchange = (e) => {
+      if (pos.items.length) { e.target.value = posWh(); return toast('Selesaikan, tahan, atau batalkan keranjang dulu sebelum ganti lokasi.', 'error'); }
+      state.settings.posWarehouse = e.target.value; save(); refresh(); toast('Lokasi kasir: ' + whName(e.target.value));
+    };
     $('#posQ').addEventListener('keydown', (e) => {
       if (e.key !== 'Enter') return;
       e.preventDefault();
@@ -2489,7 +2851,7 @@
           const data = JSON.parse(reader.result);
           if (!Array.isArray(data.products) || !Array.isArray(data.transactions)) throw new Error('format');
           if (!confirm('Data saat ini akan diganti dengan isi backup. Lanjutkan?')) return;
-          state = Object.assign(structuredClone(DEFAULT_STATE), data);
+          state = migrate(data);
           save(); render(); toast('Data berhasil dipulihkan');
         } catch (err) { toast('File backup tidak valid.', 'error'); }
       };
@@ -2553,32 +2915,39 @@
       const no = (isSale ? 'INV-' : 'PO-') + date.slice(0, 7).replace('-', '') + '-' + pad(state.counters[src]);
       const total = its.reduce((x, i) => x + i.qty * i.price, 0);
       const inv = { id: uid(), no, date, party, items: its, subtotal: total, discount: 0, total,
-        method: opts.credit ? 'Tempo' : (isSale ? 'Tunai' : 'Transfer'), dueDate: opts.credit ? addDays(date, opts.days) : '', note: '', payments: [] };
+        method: opts.credit ? 'Tempo' : (isSale ? 'Tunai' : 'Transfer'), dueDate: opts.credit ? addDays(date, opts.days) : '', note: '', payments: [], warehouseId: opts.wh || 'main' };
       (isSale ? state.sales : state.purchases).push(inv);
       const paidNow = opts.credit ? Math.round(total * (opts.dp || 0)) : total;
       if (paidNow > 0) recordPayment(src, inv, { date, amount: paidNow, method: inv.method === 'Tempo' ? 'Transfer' : inv.method,
         note: (paidNow < total ? 'Uang muka ' : (isSale ? 'Penjualan ' : 'Pembelian ')) + no + (party ? ' — ' + party : '') });
       return inv;
     };
+    // Dua lokasi: barang dibeli ke gudang, lalu dipindah ke toko untuk dijual
+    state.warehouses = [
+      { id: 'main', name: 'Gudang Utama', code: 'GDG', address: 'Jl. Merdeka No. 10 (belakang)', isDefault: true },
+      { id: 'toko', name: 'Toko Depan', code: 'TKO', address: 'Jl. Merdeka No. 10', isDefault: false },
+    ];
+    state.settings.posWarehouse = 'toko';
+    state.products.forEach((p) => { p.stocks = { main: 0 }; });
     const buy = (date, party, lines, opts) => {
       const its = lines.map(([idx, qty]) => {
         const p = state.products[idx];
-        p.stock += qty;
-        addMovement(p.id, 'in', qty, date, '', 'Pembelian dari ' + party);
+        changeStock(p, 'main', qty);
+        addMovement(p.id, 'in', qty, date, '', 'Pembelian dari ' + party, 'main');
         return { productId: p.id, name: p.name, unit: p.unit, qty, price: p.buyPrice };
       });
       const inv = makeInvoice('purchase', date, party, its, opts || {});
       state.movements.filter((m) => m.date === date && !m.ref).forEach((m) => (m.ref = inv.no));
     };
     const sell = (date, party, lines, opts) => {
-      const its = lines.filter(([idx, qty]) => state.products[idx].stock >= qty).map(([idx, qty]) => {
+      const its = lines.filter(([idx, qty]) => stockAt(state.products[idx], 'toko') >= qty).map(([idx, qty]) => {
         const p = state.products[idx];
-        p.stock -= qty;
-        addMovement(p.id, 'out', qty, date, '', 'Penjualan' + (party ? ' ke ' + party : ''));
+        changeStock(p, 'toko', -qty);
+        addMovement(p.id, 'out', qty, date, '', 'Penjualan' + (party ? ' ke ' + party : ''), 'toko');
         return { productId: p.id, name: p.name, unit: p.unit, qty, price: p.sellPrice, cost: p.buyPrice };
       });
       if (!its.length) return;
-      const inv = makeInvoice('sale', date, party, its, opts || {});
+      const inv = makeInvoice('sale', date, party, its, Object.assign({ wh: 'toko' }, opts || {}));
       state.movements.filter((m) => m.date === date && !m.ref).forEach((m) => (m.ref = inv.no));
     };
 
@@ -2590,6 +2959,9 @@
     for (let mo = 5; mo >= 0; mo--) {
       const restock = target.map((t, idx) => [idx, t - state.products[idx].stock]).filter(([, q]) => q > 0);
       if (restock.length) buy(dateAt(mo, 1), 'CV Grosir Jaya', restock, mo <= 2 ? { credit: true, days: 30, dp: 0.5 } : {});
+      // pindahkan sebagian besar stok gudang ke toko
+      const moves = state.products.map((p) => ({ productId: p.id, qty: Math.floor(stockAt(p, 'main') * 0.8) })).filter((x) => x.qty > 0);
+      if (moves.length) createTransfer(dateAt(mo, 1), 'main', 'toko', moves, 'Isi ulang toko');
       for (let day = 2; day <= 28; day++) {
         if (mo === 0 && day > d.getDate()) break;
         const a = rnd(5), b = 5 + rnd(3) === 5 ? 6 : 7;
