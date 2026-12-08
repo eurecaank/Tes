@@ -24,6 +24,7 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 | **Pengingat WhatsApp** | Ingatkan pelanggan per faktur atau massal (satu pesan per pelanggan berisi semua tagihannya), buku kontak WhatsApp, riwayat pengingat, ringkasan jatuh tempo harian ke WhatsApp pemilik, template pesan & info rekening bisa diatur |
 | **Utang** | Kewajiban ke pemasok/kreditur: sisa, jatuh tempo, umur utang, bayar bertahap, utang lain (pinjaman bank, saldo awal) |
 | **Laporan** | Laba rugi (pendapatan, HPP, laba kotor, beban, laba bersih), ringkasan arus kas, posisi keuangan (kas, piutang, persediaan, utang, ekuitas), barang terlaris |
+| **Pengguna & Hak Akses** | Login PIN per karyawan dengan 4 peran (Pemilik, Admin, Kasir, Staf Gudang), menu dibatasi sesuai peran, hanya Pemilik/Admin yang boleh menghapus data & melihat laba, setiap transaksi tercatat "dicatat oleh" (nama kasir tampil di struk), rekap kasir per kasir, log aktivitas, kunci otomatis, kode pemulihan PIN |
 | **Pengaturan** | Profil bisnis & logo, tanda tangan/cap untuk surat, kategori keuangan, backup/restore JSON, data contoh, reset |
 
 ## Cara Pakai
@@ -32,6 +33,29 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 2. Untuk mencoba cepat: **Pengaturan → Isi Data Contoh**.
 3. Untuk mulai sungguhan: isi **Profil Bisnis**, tambahkan **Data Barang**, lalu catat **Pembelian** dan **Penjualan**.
 4. Lakukan **Backup** secara berkala (Pengaturan → Download Backup), karena data hanya tersimpan di browser tersebut.
+
+## Pengguna & Hak Akses
+
+Tanpa pengguna, aplikasi terbuka seperti biasa. Untuk mengaktifkan login:
+
+1. **Pengaturan → Pengguna & Hak Akses**: isi nama dan PIN Anda (4–6 angka), lalu klik **Aktifkan Login Pengguna**.
+2. **Catat kode pemulihan** yang muncul. Kode ini satu-satunya cara membuka aplikasi jika Pemilik lupa PIN.
+3. Tambahkan karyawan dengan **+ Tambah Pengguna** dan pilih perannya:
+
+| Peran | Akses |
+|---|---|
+| Pemilik | Semua menu, kelola pengguna, backup/pulihkan, data contoh, reset |
+| Admin | Semua menu & pengaturan, kecuali kelola pengguna dan backup/reset |
+| Kasir | Kasir (POS), Penjualan, Retur, Piutang. Tidak melihat laba, tidak bisa menghapus |
+| Staf Gudang | Data Barang, Gudang, Transfer, Opname, Mutasi, Pembelian, Retur. Tidak bisa menghapus |
+
+- Setiap tab browser harus masuk dengan PIN. Klik 🔒 di pojok kiri bawah untuk mengunci saat berganti kasir; klik nama Anda untuk mengganti PIN.
+- Atur **kunci otomatis** (5 menit–1 jam tanpa aktivitas). Keranjang kasir tetap tersimpan saat terkunci.
+- Faktur, pembayaran, transaksi kas, retur, transfer, dan opname mencatat nama pengguna. Struk menampilkan nama kasir, dan **Rekap Kasir** bisa difilter per kasir (kasir hanya melihat rekap miliknya).
+- **Log Aktivitas** mencatat masuk/keluar, PIN salah, semua penghapusan/pembatalan, perubahan pengguna, dan pemulihan backup.
+- Setelah 5 kali PIN salah, layar kunci menunggu 30 detik.
+
+> Catatan: login ini membatasi akses karyawan di perangkat bersama. Data tetap tersimpan di browser, sehingga orang yang paham teknis dan menguasai perangkat tetap bisa membuka datanya. Lakukan backup berkala.
 
 ## Cara Pakai Gudang & Transfer Stok
 

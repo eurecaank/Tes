@@ -37,6 +37,8 @@ body {
   top: 0;
   height: 100vh;
   overflow-y: auto;
+  display: flex;
+  flex-direction: column;
 }
 .brand { display: flex; gap: 10px; align-items: center; padding: 20px 16px; border-bottom: 1px solid #1f2937; }
 .brand-logo { width: 38px; height: 38px; border-radius: 8px; background: var(--primary); color: #fff; display: grid; place-items: center; font-weight: 700; }
@@ -303,3 +305,38 @@ tr.flash td { animation: flash 0.8s ease; }
 .op-sheet { width: 100%; border-collapse: collapse; font-size: 12px; }
 .op-sheet th, .op-sheet td { border: 1px solid #9ca3af; padding: 6px 8px; text-align: left; }
 .op-sheet td { height: 22px; }
+
+/* Pengguna & layar kunci */
+nav a[hidden], .nav-group[hidden] { display: none !important; }
+.user-box { margin-top: auto; border-top: 1px solid #1f2937; padding: 10px 8px; display: flex; gap: 6px; }
+.user-box button { background: none; border: 0; color: var(--sidebar-text); cursor: pointer; border-radius: 8px; padding: 6px 8px; font: inherit; }
+.user-box button:hover { background: #1f2937; }
+#userBtn { flex: 1; display: flex; gap: 10px; align-items: center; text-align: left; min-width: 0; }
+#userBtn strong { display: block; color: #fff; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#userBtn small { color: #9ca3af; font-size: 11px; }
+.lock-avatar { width: 44px; height: 44px; border-radius: 50%; background: var(--primary); color: #fff; display: grid; place-items: center; font-weight: 700; flex-shrink: 0; }
+.lock-avatar.sm { width: 30px; height: 30px; font-size: 12px; }
+.lock { position: fixed; inset: 0; z-index: 45; background: linear-gradient(135deg, #111827, #1e3a8a); display: grid; place-items: center; padding: 16px; overflow-y: auto; }
+.lock-card { background: #fff; border-radius: 16px; padding: 28px; width: 100%; max-width: 380px; text-align: center; box-shadow: 0 20px 60px rgba(0,0,0,.35); }
+.lock-brand { display: flex; flex-direction: column; align-items: center; gap: 8px; margin-bottom: 20px; font-size: 18px; }
+.lock-brand img, .lock-brand span { width: 56px; height: 56px; border-radius: 12px; object-fit: contain; }
+.lock-brand span { background: var(--primary); color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 20px; }
+.lock-who { display: flex; align-items: center; gap: 12px; text-align: left; background: #f3f4f6; border-radius: 12px; padding: 10px 12px; }
+.lock-who > div:nth-child(2) { flex: 1; }
+.lock-dots { display: flex; justify-content: center; gap: 12px; margin: 22px 0 8px; }
+.lock-dots span { width: 13px; height: 13px; border-radius: 50%; border: 2px solid #9ca3af; }
+.lock-dots span.on { background: var(--primary); border-color: var(--primary); }
+.lock-msg { font-size: 13px; color: var(--muted); min-height: 18px; margin-bottom: 14px; }
+.lock-msg.err { color: var(--danger); font-weight: 600; }
+.lock-pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.lock-pad button { font-size: 22px; padding: 14px 0; border-radius: 12px; border: 1px solid var(--border); background: #f9fafb; cursor: pointer; font-family: inherit; }
+.lock-pad button:hover { background: #eef2ff; }
+.lock-pad button[data-k="✓"] { background: var(--primary); color: #fff; border-color: var(--primary); }
+.lock-users { display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 10px; }
+.lock-users button { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 14px 8px; border: 1px solid var(--border); border-radius: 12px; background: #fff; cursor: pointer; font-family: inherit; }
+.lock-users button:hover { border-color: var(--primary); background: #eef2ff; }
+.lock-users .muted { font-size: 12px; }
+.link-btn { background: none; border: 0; color: var(--primary); cursor: pointer; margin-top: 14px; font: inherit; font-size: 13px; }
+.shake { animation: shake .35s; }
+@keyframes shake { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-8px); } 75% { transform: translateX(8px); } }
+.recovery-code { font-family: ui-monospace, monospace; font-size: 30px; letter-spacing: .15em; text-align: center; background: #fef3c7; border: 2px dashed #f59e0b; border-radius: 12px; padding: 16px; margin: 12px 0; font-weight: 700; }

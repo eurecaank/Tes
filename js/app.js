@@ -50,6 +50,7 @@
       receiptFooter: 'Terima kasih atas kunjungan Anda\nBarang yang sudah dibeli tidak dapat ditukar',
       receiptLogo: true,
       autoPrintReceipt: false,
+      autoLockMin: 0, // kunci otomatis setelah tidak aktif (menit), 0 = mati
       posWarehouse: '', // gudang/lokasi yang dipakai kasir (kosong = gudang default)
       payInfo: '',
       waTemplate: DEFAULT_WA_TEMPLATE,
@@ -68,6 +69,9 @@
     debts: [],
     contacts: {},
     letters: [], // riwayat surat tagihan yang dicetak
+    users: [], // pengguna & PIN (kosong = tanpa login)
+    logs: [], // log aktivitas
+    recovery: '', // hash kode pemulihan PIN pemilik
     counters: { sale: 0, purchase: 0, receivable: 0, payable: 0 },
   };
 
@@ -91,6 +95,8 @@
     s.transfers = s.transfers || [];
     s.returns = s.returns || [];
     s.opnames = s.opnames || [];
+    s.users = s.users || [];
+    s.logs = s.logs || [];
     const defWh = (s.warehouses.find((w) => w.isDefault && !w.deleted) || s.warehouses[0]).id;
     s.products.forEach((p) => {
       if (!p.stocks) p.stocks = { [defWh]: p.stock || 0 };
@@ -256,7 +262,7 @@
   const stockBreakdown = (p) => warehouses().filter((w) => stockAt(p, w.id)).map((w) => `${esc(w.code || w.name)} ${fmtNum(stockAt(p, w.id))}`).join(' · ');
 
   function addTransaction(t) {
-    const tx = Object.assign({ id: uid(), date: today(), note: '', ref: '' }, t);
+    const tx = Object.assign({ id: uid(), date: today(), note: '', ref: '', by: who() }, t);
     state.transactions.push(tx);
     return tx;
   }
@@ -303,7 +309,7 @@
     const text = note || ((kind === 'receivable' ? 'Pembayaran piutang ' : 'Pembayaran utang ') + d.no + (d.party ? ' — ' + d.party : ''));
     const tx = addTransaction({ date, type: kind === 'receivable' ? 'income' : 'expense', category, amount, method, note: text, ref: d.id });
     d.payments = d.payments || [];
-    d.payments.push({ id: uid(), date, amount, method: method || '', note: text, txId: tx.id });
+    d.payments.push({ id: uid(), date, amount, method: method || '', note: text, txId: tx.id, by: who() });
   }
 
   function deletePayment(d, payId) {
@@ -453,6 +459,332 @@
     return { grossSales, salesReturns, revenue, cogs, gross, otherIncome, totalOther, expenses, totalExp, stockDiff, net: gross + stockDiff + totalOther - totalExp, salesCount: sales.length, cashIn, cashOut };
   }
 
+  // ---------- Pengguna & hak akses ----------
+  // Tanpa pengguna, aplikasi terbuka seperti biasa. Begitu akun Pemilik dibuat, setiap tab browser
+  // harus masuk dengan PIN. Catatan: ini pembatasan akses untuk operasional sehari-hari
+  // (data tetap tersimpan di browser), bukan pengamanan dari orang yang menguasai perangkat.
+  const USER_KEY = STORAGE_KEY + '-user';
+  const ROLES = {
+    owner: { label: 'Pemilik', pages: '*', perms: ['delete', 'profit', 'allRecap', 'users', 'system'] },
+    admin: { label: 'Admin', pages: '*', perms: ['delete', 'profit', 'allRecap'] },
+    kasir: { label: 'Kasir', pages: ['kasir', 'penjualan', 'retur', 'piutang'], perms: [] },
+    gudang: { label: 'Staf Gudang', pages: ['produk', 'gudang', 'transfer', 'opname', 'stok', 'pembelian', 'retur'], perms: [] },
+  };
+  const ROLE_DESC = {
+    owner: 'Semua menu, kelola pengguna, backup & reset',
+    admin: 'Semua menu & pengaturan, kecuali kelola pengguna dan backup/reset',
+    kasir: 'Kasir, penjualan, retur, terima pembayaran piutang. Tanpa laba & hapus data',
+    gudang: 'Barang, gudang, transfer, opname, mutasi, pembelian, retur. Tanpa hapus data',
+  };
+  const activeUsers = () => state.users.filter((u) => u.active !== false);
+  const usersOn = () => activeUsers().some((u) => u.role === 'owner');
+  function currentUser() {
+    if (!usersOn()) return null;
+    const id = sessionStorage.getItem(USER_KEY);
+    return activeUsers().find((u) => u.id === id) || null;
+  }
+  const who = () => (currentUser() || {}).name || '';
+  /** Tanpa pengguna aktif, semua diizinkan. */
+  const can = (perm) => { const u = currentUser(); return !usersOn() || (!!u && ROLES[u.role].perms.includes(perm)); };
+  const canPage = (page) => { const u = currentUser(); if (!usersOn()) return true; if (!u) return false; const pg = ROLES[u.role].pages; return pg === '*' || pg.includes(page); };
+  const homePage = () => { const u = currentUser(); const pg = u ? ROLES[u.role].pages : '*'; return pg === '*' ? 'dashboard' : pg[0]; };
+  function hashPin(pin, salt) {
+    // cyrb53 — cukup untuk tidak menyimpan PIN apa adanya
+    const str = salt + ':' + pin;
+    let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+    for (let i = 0; i < str.length; i++) { const ch = str.charCodeAt(i); h1 = Math.imul(h1 ^ ch, 2654435761); h2 = Math.imul(h2 ^ ch, 1597334677); }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0');
+  }
+  const validPin = (pin) => /^\d{4,6}$/.test(pin);
+  function setPin(u, pin) { u.salt = uid(); u.pin = hashPin(pin, u.salt); }
+  const checkPin = (u, pin) => u.pin === hashPin(pin, u.salt);
+  function logAct(text) {
+    if (!usersOn() && !state.logs.length) return; // log dimulai sejak fitur pengguna aktif
+    const d = new Date();
+    state.logs.push({ ts: isoDate(d) + ' ' + pad(d.getHours(), 2) + ':' + pad(d.getMinutes(), 2), user: who() || '-', text });
+    if (state.logs.length > 3000) state.logs.splice(0, state.logs.length - 3000);
+  }
+  /** Konfirmasi hapus/batal: hanya pemilik/admin, dan dicatat di log aktivitas. */
+  function allowDel(msg) {
+    if (!can('delete')) { toast('Hanya Pemilik atau Admin yang boleh menghapus/membatalkan data.', 'error'); return false; }
+    if (!confirm(msg)) return false;
+    logAct(msg.split('?')[0]);
+    return true;
+  }
+
+  // Layar kunci
+  let lockSel = null, lockPin = '', lockFails = 0, lockUntil = 0;
+  function lockApp(reason) {
+    if (!usersOn()) return;
+    if (currentUser()) logAct(reason || 'Mengunci aplikasi');
+    sessionStorage.removeItem(USER_KEY);
+    lockSel = null; lockPin = '';
+    save();
+    closeModal();
+    render();
+  }
+  function showLock() {
+    const box = $('#lock');
+    const users = activeUsers();
+    if (!lockSel || !users.find((u) => u.id === lockSel)) lockSel = users.length === 1 ? users[0].id : null;
+    const sel = users.find((u) => u.id === lockSel);
+    box.hidden = false;
+    box.innerHTML = `<div class="lock-card">
+      <div class="lock-brand">${state.settings.logo ? `<img src="${state.settings.logo}" alt="">` : `<span>${initials(state.settings.name)}</span>`}<strong>${esc(state.settings.name)}</strong></div>
+      ${sel ? `
+        <div class="lock-who"><div class="lock-avatar">${initials(sel.name)}</div><div><strong>${esc(sel.name)}</strong><div class="muted">${ROLES[sel.role].label}</div></div>
+          ${users.length > 1 ? '<button class="btn btn-sm" id="lkBack">Ganti</button>' : ''}</div>
+        <div class="lock-dots">${[0, 1, 2, 3, 4, 5].map((i) => `<span class="${i < lockPin.length ? 'on' : ''}"></span>`).join('')}</div>
+        <div class="lock-msg" id="lkMsg">${lockUntil > Date.now() ? 'Terlalu banyak percobaan. Tunggu sebentar…' : 'Masukkan PIN (4–6 angka), lalu Enter'}</div>
+        <div class="lock-pad">${['1', '2', '3', '4', '5', '6', '7', '8', '9', '⌫', '0', '✓'].map((k) => `<button data-k="${k}">${k}</button>`).join('')}</div>
+        <button class="link-btn" id="lkForgot">Lupa PIN?</button>` : `
+        <div class="muted" style="margin-bottom:12px">Pilih pengguna</div>
+        <div class="lock-users">${users.map((u) => `<button data-u="${u.id}"><div class="lock-avatar">${initials(u.name)}</div><strong>${esc(u.name)}</strong><span class="muted">${ROLES[u.role].label}</span></button>`).join('')}</div>`}
+    </div>`;
+    $$('[data-u]', box).forEach((b) => (b.onclick = () => { lockSel = b.dataset.u; lockPin = ''; showLock(); }));
+    if ($('#lkBack', box)) $('#lkBack', box).onclick = () => { lockSel = null; lockPin = ''; showLock(); };
+    if ($('#lkForgot', box)) $('#lkForgot', box).onclick = forgotPin;
+    $$('[data-k]', box).forEach((b) => (b.onclick = () => lockKey(b.dataset.k)));
+  }
+  function lockKey(k) {
+    const sel = activeUsers().find((u) => u.id === lockSel);
+    if (!sel) return;
+    if (lockUntil > Date.now()) return;
+    if (k === '⌫') lockPin = lockPin.slice(0, -1);
+    else if (k === '✓') return tryLogin(sel);
+    else if (/\d/.test(k) && lockPin.length < 6) lockPin += k;
+    showLock();
+    if (lockPin.length === 6) tryLogin(sel);
+  }
+  function tryLogin(u) {
+    if (checkPin(u, lockPin)) {
+      sessionStorage.setItem(USER_KEY, u.id);
+      lockFails = 0; lockPin = '';
+      u.lastLogin = new Date().toISOString();
+      logAct('Masuk');
+      save();
+      $('#lock').hidden = true;
+      lastActive = Date.now();
+      if (!canPage(currentPage())) location.hash = homePage();
+      render();
+      toast('Selamat datang, ' + u.name);
+      return;
+    }
+    lockPin = '';
+    lockFails++;
+    state.logs.push({ ts: isoDate(new Date()) + ' ' + pad(new Date().getHours(), 2) + ':' + pad(new Date().getMinutes(), 2), user: u.name, text: 'PIN salah' });
+    save();
+    if (lockFails >= 5) { lockUntil = Date.now() + 30000; lockFails = 0; setTimeout(showLock, 30100); }
+    showLock();
+    const m = $('#lkMsg');
+    if (m && lockUntil <= Date.now()) { m.textContent = 'PIN salah'; m.classList.add('err'); }
+    $('.lock-card').classList.add('shake');
+  }
+  function forgotPin() {
+    const owners = activeUsers().filter((u) => u.role === 'owner');
+    openModal('Lupa PIN', `
+      <p class="muted">Kasir/staf yang lupa PIN: minta Pemilik atau Admin mengatur ulang di <strong>Pengaturan → Pengguna</strong>.</p>
+      <p>Pemilik yang lupa PIN: masukkan <strong>kode pemulihan</strong> yang ditampilkan saat fitur pengguna diaktifkan.</p>
+      <form id="fp" class="form-grid">
+        <div class="full"><label>Akun pemilik</label><select name="u">${owners.map((u) => `<option value="${u.id}">${esc(u.name)}</option>`).join('')}</select></div>
+        <div class="full"><label>Kode pemulihan</label><input name="code" placeholder="XXXX-XXXX" autocomplete="off" required></div>
+        <div><label>PIN baru</label><input name="pin" type="password" inputmode="numeric" maxlength="6" required></div>
+        <div><label>Ulangi PIN baru</label><input name="pin2" type="password" inputmode="numeric" maxlength="6" required></div>
+        <div class="full form-actions"><button type="button" class="btn" data-close>Batal</button><button class="btn btn-primary">Atur Ulang PIN</button></div>
+      </form>`, (root) => {
+      $('#fp', root).onsubmit = (e) => {
+        e.preventDefault();
+        const fd = Object.fromEntries(new FormData(e.target));
+        const code = fd.code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+        if (!state.recovery || hashPin(code, 'recovery') !== state.recovery) return toast('Kode pemulihan salah.', 'error');
+        if (!validPin(fd.pin)) return toast('PIN harus 4–6 angka.', 'error');
+        if (fd.pin !== fd.pin2) return toast('PIN tidak sama.', 'error');
+        const u = owners.find((x) => x.id === fd.u);
+        setPin(u, fd.pin);
+        state.logs.push({ ts: isoDate(new Date()), user: u.name, text: 'PIN pemilik diatur ulang dengan kode pemulihan' });
+        save(); closeModal(); lockSel = u.id; showLock(); toast('PIN baru tersimpan. Silakan masuk.');
+      };
+    });
+  }
+  function newRecoveryCode() {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let c = '';
+    const rnd = new Uint32Array(8);
+    crypto.getRandomValues(rnd);
+    rnd.forEach((n) => (c += chars[n % chars.length]));
+    state.recovery = hashPin(c, 'recovery');
+    return c.slice(0, 4) + '-' + c.slice(4);
+  }
+  function showRecovery(code) {
+    openModal('Simpan Kode Pemulihan', `
+      <p>Jika Pemilik lupa PIN, aplikasi hanya bisa dibuka kembali dengan kode ini. <strong>Catat dan simpan di tempat aman</strong> — kode tidak akan ditampilkan lagi.</p>
+      <div class="recovery-code">${code}</div>
+      <div class="form-actions"><button class="btn" id="rcCopy">Salin</button><button class="btn btn-primary" data-close>Sudah saya catat</button></div>`,
+    (root) => { $('#rcCopy', root).onclick = () => { navigator.clipboard && navigator.clipboard.writeText(code); toast('Kode disalin'); }; });
+  }
+
+  // Kunci otomatis saat tidak aktif
+  let lastActive = Date.now();
+  ['mousedown', 'keydown', 'touchstart'].forEach((ev) => document.addEventListener(ev, () => (lastActive = Date.now()), true));
+  setInterval(() => {
+    const m = num(state.settings.autoLockMin);
+    if (m > 0 && currentUser() && Date.now() - lastActive > m * 60000) lockApp('Terkunci otomatis (tidak aktif ' + m + ' menit)');
+  }, 15000);
+
+  function userMenu() {
+    const u = currentUser();
+    if (!u) return;
+    openModal('Akun: ' + u.name, `
+      <p class="muted">${ROLES[u.role].label} · ${esc(ROLE_DESC[u.role])}</p>
+      <form id="cp" class="form-grid">
+        <div class="full"><strong>Ganti PIN</strong></div>
+        <div class="full"><label>PIN lama</label><input name="old" type="password" inputmode="numeric" maxlength="6" required></div>
+        <div><label>PIN baru</label><input name="pin" type="password" inputmode="numeric" maxlength="6" required></div>
+        <div><label>Ulangi PIN baru</label><input name="pin2" type="password" inputmode="numeric" maxlength="6" required></div>
+        <div class="full form-actions"><button type="button" class="btn" id="umLock">🔒 Kunci Sekarang</button><button class="btn btn-primary">Simpan PIN</button></div>
+      </form>`, (root) => {
+      $('#umLock', root).onclick = () => lockApp();
+      $('#cp', root).onsubmit = (e) => {
+        e.preventDefault();
+        const fd = Object.fromEntries(new FormData(e.target));
+        if (!checkPin(u, fd.old)) return toast('PIN lama salah.', 'error');
+        if (!validPin(fd.pin)) return toast('PIN harus 4–6 angka.', 'error');
+        if (fd.pin !== fd.pin2) return toast('PIN baru tidak sama.', 'error');
+        setPin(u, fd.pin); logAct('Mengganti PIN sendiri'); save(); closeModal(); toast('PIN diganti');
+      };
+    });
+  }
+
+  /** Kartu pengaturan pengguna (hanya pemilik, atau siapa saja saat fitur belum aktif). */
+  function usersCard() {
+    if (!usersOn()) return `<div class="card" id="usersCard">
+      <h3>👥 Pengguna &amp; Hak Akses</h3>
+      <p class="muted">Saat ini aplikasi terbuka tanpa login. Aktifkan agar karyawan masuk dengan PIN masing-masing, menu dibatasi sesuai peran, dan setiap transaksi tercatat atas nama siapa.</p>
+      <ul class="muted" style="font-size:13px;padding-left:18px;margin:0 0 12px">${Object.keys(ROLES).map((r) => `<li><strong>${ROLES[r].label}</strong>: ${esc(ROLE_DESC[r])}</li>`).join('')}</ul>
+      <form id="ownerForm" class="form-grid">
+        <div class="full"><label>Nama Anda (Pemilik)</label><input name="name" required value="${esc(state.settings.signName || '')}"></div>
+        <div><label>PIN (4–6 angka)</label><input name="pin" type="password" inputmode="numeric" maxlength="6" required></div>
+        <div><label>Ulangi PIN</label><input name="pin2" type="password" inputmode="numeric" maxlength="6" required></div>
+        <div class="full form-actions"><button class="btn btn-primary">🔐 Aktifkan Login Pengguna</button></div>
+      </form></div>`;
+    if (!can('users')) return '';
+    const me = currentUser();
+    return `<div class="card" id="usersCard" style="grid-column:1/-1">
+      <div class="toolbar"><h3 style="margin:0">👥 Pengguna &amp; Hak Akses</h3><span class="spacer"></span>
+        <button class="btn btn-sm" id="logBtn">📜 Log Aktivitas</button><button class="btn btn-primary btn-sm" id="addUser">+ Tambah Pengguna</button></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Nama</th><th>Peran</th><th>Akses</th><th>Terakhir masuk</th><th>Status</th><th></th></tr></thead>
+        <tbody>${state.users.map((u) => `<tr><td><strong>${esc(u.name)}</strong>${me && u.id === me.id ? ' <span class="badge badge-blue">Anda</span>' : ''}</td>
+          <td>${ROLES[u.role].label}</td><td class="muted" style="font-size:12px;white-space:normal;max-width:340px">${esc(ROLE_DESC[u.role])}</td>
+          <td>${u.lastLogin ? fmtDate(u.lastLogin.slice(0, 10)) + ' ' + u.lastLogin.slice(11, 16) : '<span class="muted">belum</span>'}</td>
+          <td>${u.active === false ? '<span class="badge badge-gray">Nonaktif</span>' : '<span class="badge badge-green">Aktif</span>'}</td>
+          <td class="actions"><button class="btn btn-sm" data-uedit="${u.id}">Edit</button>${me && u.id === me.id ? '' : `<button class="btn btn-sm" data-udel="${u.id}">Hapus</button>`}</td></tr>`).join('')}</tbody>
+      </table></div>
+      <form id="lockForm" class="toolbar mt">
+        <label style="margin:0">Kunci otomatis jika tidak aktif</label>
+        <select name="autoLockMin">${[[0, 'Tidak pernah'], [5, '5 menit'], [10, '10 menit'], [15, '15 menit'], [30, '30 menit'], [60, '1 jam']].map(([v, l]) => `<option value="${v}" ${num(state.settings.autoLockMin) === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-sm" id="newRecovery">Buat Kode Pemulihan Baru</button>
+        <button type="button" class="btn btn-sm btn-danger" id="usersOff">Matikan Login</button>
+      </form>
+      <p class="muted" style="font-size:12px;margin:8px 0 0">Login ini membatasi akses karyawan di perangkat bersama. Data tetap tersimpan di browser, jadi tetap lakukan backup berkala.</p>
+    </div>`;
+  }
+  function bindUsersCard(el) {
+    const of = $('#ownerForm', el);
+    if (of) of.onsubmit = (e) => {
+      e.preventDefault();
+      const fd = Object.fromEntries(new FormData(e.target));
+      if (!fd.name.trim()) return toast('Isi nama.', 'error');
+      if (!validPin(fd.pin)) return toast('PIN harus 4–6 angka.', 'error');
+      if (fd.pin !== fd.pin2) return toast('PIN tidak sama.', 'error');
+      const u = { id: uid(), name: fd.name.trim(), role: 'owner', active: true, lastLogin: new Date().toISOString() };
+      setPin(u, fd.pin);
+      state.users = [u];
+      const code = newRecoveryCode();
+      sessionStorage.setItem(USER_KEY, u.id);
+      logAct('Mengaktifkan login pengguna');
+      save(); render(); showRecovery(code);
+    };
+    if (!$('#addUser', el)) return;
+    $('#addUser', el).onclick = () => userForm();
+    $('#logBtn', el).onclick = () => logModal();
+    $$('[data-uedit]', el).forEach((b) => (b.onclick = () => userForm(state.users.find((u) => u.id === b.dataset.uedit))));
+    $$('[data-udel]', el).forEach((b) => (b.onclick = () => {
+      const u = state.users.find((x) => x.id === b.dataset.udel);
+      if (u.role === 'owner' && activeUsers().filter((x) => x.role === 'owner' && x.id !== u.id).length === 0) return toast('Harus ada minimal satu Pemilik aktif.', 'error');
+      if (!confirm(`Hapus pengguna ${u.name}? Riwayat transaksinya tetap tercatat atas namanya.`)) return;
+      state.users = state.users.filter((x) => x.id !== u.id);
+      logAct('Menghapus pengguna ' + u.name);
+      save(); render(); toast('Pengguna dihapus');
+    }));
+    $('#lockForm [name=autoLockMin]', el).onchange = (e) => { state.settings.autoLockMin = num(e.target.value); logAct('Kunci otomatis: ' + e.target.selectedOptions[0].text); save(); toast('Disimpan'); };
+    $('#newRecovery', el).onclick = () => { if (confirm('Kode pemulihan lama tidak berlaku lagi. Buat kode baru?')) { const c = newRecoveryCode(); logAct('Membuat kode pemulihan baru'); save(); showRecovery(c); } };
+    $('#usersOff', el).onclick = () => {
+      if (!confirm('Matikan login? Semua akun pengguna dihapus dan aplikasi terbuka tanpa PIN. Riwayat "dicatat oleh" dan log tetap tersimpan.')) return;
+      logAct('Mematikan login pengguna');
+      state.users = []; state.recovery = '';
+      sessionStorage.removeItem(USER_KEY);
+      save(); render(); toast('Login pengguna dimatikan');
+    };
+  }
+  function userForm(u) {
+    const isNew = !u;
+    const me = currentUser();
+    openModal(isNew ? 'Tambah Pengguna' : 'Edit Pengguna', `
+      <form id="uf" class="form-grid">
+        <div class="full"><label>Nama</label><input name="name" value="${esc(u ? u.name : '')}" required></div>
+        <div class="full"><label>Peran</label><select name="role" ${u && me && u.id === me.id ? 'disabled' : ''}>${Object.keys(ROLES).map((r) => `<option value="${r}" ${(u ? u.role : 'kasir') === r ? 'selected' : ''}>${ROLES[r].label} — ${esc(ROLE_DESC[r])}</option>`).join('')}</select></div>
+        <div><label>${isNew ? 'PIN (4–6 angka)' : 'PIN baru (kosongkan jika tetap)'}</label><input name="pin" type="password" inputmode="numeric" maxlength="6" ${isNew ? 'required' : ''}></div>
+        <div><label>Ulangi PIN</label><input name="pin2" type="password" inputmode="numeric" maxlength="6" ${isNew ? 'required' : ''}></div>
+        ${!isNew && !(me && u.id === me.id) ? `<div class="full"><label class="check"><input type="checkbox" name="active" ${u.active !== false ? 'checked' : ''}> Aktif (boleh masuk)</label></div>` : ''}
+        <div class="full form-actions"><button type="button" class="btn" data-close>Batal</button><button class="btn btn-primary">Simpan</button></div>
+      </form>`, (root) => {
+      $('#uf', root).onsubmit = (e) => {
+        e.preventDefault();
+        const fd = Object.fromEntries(new FormData(e.target));
+        const name = fd.name.trim();
+        if (!name) return toast('Isi nama.', 'error');
+        if (state.users.some((x) => x !== u && x.name.toLowerCase() === name.toLowerCase())) return toast('Nama pengguna sudah dipakai.', 'error');
+        if (fd.pin || isNew) {
+          if (!validPin(fd.pin)) return toast('PIN harus 4–6 angka.', 'error');
+          if (fd.pin !== fd.pin2) return toast('PIN tidak sama.', 'error');
+        }
+        const role = fd.role || u.role;
+        const active = isNew || (me && u.id === me.id) ? true : !!fd.active;
+        if (!isNew && u.role === 'owner' && (role !== 'owner' || !active) && activeUsers().filter((x) => x.role === 'owner' && x.id !== u.id).length === 0) return toast('Harus ada minimal satu Pemilik aktif.', 'error');
+        const t = u || { id: uid() };
+        Object.assign(t, { name, role, active });
+        if (fd.pin) setPin(t, fd.pin);
+        if (isNew) state.users.push(t);
+        logAct((isNew ? 'Menambah pengguna ' : 'Mengubah pengguna ') + name + ' (' + ROLES[role].label + (active ? '' : ', nonaktif') + (fd.pin && !isNew ? ', PIN diatur ulang' : '') + ')');
+        save(); closeModal(); render(); toast('Pengguna disimpan');
+      };
+    });
+  }
+  function logModal() {
+    const users = [...new Set(state.logs.map((l) => l.user))].sort();
+    openModal('Log Aktivitas', `
+      <div class="toolbar"><select id="lgU"><option value="">Semua pengguna</option>${users.map((u) => `<option>${esc(u)}</option>`).join('')}</select>
+        <input type="search" id="lgQ" placeholder="Cari aktivitas…"><input type="date" id="lgD"><span class="spacer"></span><button class="btn btn-sm" id="lgCsv">⬇ CSV</button></div>
+      <div class="table-wrap" style="max-height:55vh;overflow:auto"><table><thead><tr><th>Waktu</th><th>Pengguna</th><th>Aktivitas</th></tr></thead><tbody id="lgRows"></tbody></table></div>`,
+    (root) => {
+      const list = () => {
+        const u = $('#lgU', root).value, q = $('#lgQ', root).value.toLowerCase(), d = $('#lgD', root).value;
+        return state.logs.filter((l) => (!u || l.user === u) && (!q || l.text.toLowerCase().includes(q)) && (!d || l.ts.startsWith(d))).slice().reverse();
+      };
+      const draw = () => {
+        const rows = list();
+        $('#lgRows', root).innerHTML = rows.length ? rows.slice(0, 500).map((l) => `<tr><td style="white-space:nowrap">${esc(l.ts)}</td><td>${esc(l.user)}</td><td style="white-space:normal" class="${/PIN salah/.test(l.text) ? 'text-red' : ''}">${esc(l.text)}</td></tr>`).join('') : '<tr><td colspan="3" class="empty">Belum ada aktivitas.</td></tr>';
+      };
+      draw();
+      ['lgU', 'lgQ', 'lgD'].forEach((id) => $('#' + id, root).addEventListener('input', draw));
+      $('#lgCsv', root).onclick = () => downloadFile('log-aktivitas.csv', toCSV([['Waktu', 'Pengguna', 'Aktivitas'], ...list().map((l) => [l.ts, l.user, l.text])]), 'text/csv');
+    }, true);
+  }
+
   // ---------- Router ----------
   const pages = {
     dashboard: { title: 'Dashboard', render: renderDashboard },
@@ -478,6 +810,20 @@
   }
 
   function render() {
+    // Login & hak akses
+    if (usersOn() && !currentUser()) { showLock(); return; }
+    $('#lock').hidden = true;
+    if (!canPage(currentPage())) { location.hash = homePage(); return; }
+    $$('#nav a').forEach((a) => (a.hidden = !canPage(a.dataset.page)));
+    $$('#nav .nav-group').forEach((g) => {
+      let n = g.nextElementSibling, any = false;
+      while (n && !n.classList.contains('nav-group')) { if (!n.hidden) any = true; n = n.nextElementSibling; }
+      g.hidden = !any;
+    });
+    const me = currentUser();
+    $('#userBox').hidden = !me;
+    if (me) $('#userBox').innerHTML = `<button id="userBtn" title="Akun & ganti PIN"><span class="lock-avatar sm">${initials(me.name)}</span><span><strong>${esc(me.name)}</strong><small>${ROLES[me.role].label}</small></span></button><button id="lockBtn" title="Kunci (ganti pengguna)">🔒</button>`;
+    if (me) { $('#userBtn').onclick = userMenu; $('#lockBtn').onclick = () => lockApp(); }
     const key = currentPage();
     $('#pageTitle').textContent = pages[key].title;
     $$('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.page === key));
@@ -653,7 +999,7 @@
         const p = product(b.dataset.del);
         const used = state.sales.some((s) => s.items.some((i) => i.productId === p.id)) || state.purchases.some((s) => s.items.some((i) => i.productId === p.id));
         if (used) return toast('Barang sudah dipakai di transaksi, tidak bisa dihapus.', 'error');
-        if (!confirm(`Hapus barang "${p.name}"?`)) return;
+        if (!allowDel(`Hapus barang "${p.name}"?`)) return;
         state.products = state.products.filter((x) => x.id !== p.id);
         state.movements = state.movements.filter((m) => m.productId !== p.id);
         save(); render(); toast('Barang dihapus');
@@ -808,7 +1154,7 @@
         state.counters.opname = (state.counters.opname || 0) + 1;
         const o = {
           id: uid(), no: 'SO-' + fd.date.slice(0, 7).replace('-', '') + '-' + pad(state.counters.opname), date: fd.date, warehouseId: wh,
-          category: fd.category || '', note: fd.note.trim(), status: 'draft',
+          category: fd.category || '', note: fd.note.trim(), status: 'draft', by: who(),
           items: prods.map((p) => ({ productId: p.id, name: p.name, sku: p.sku, unit: p.unit, system: stockAt(p, wh), counted: '' })),
         };
         state.opnames.push(o);
@@ -920,17 +1266,18 @@
     });
     o.status = 'done';
     o.doneAt = today();
+    o.doneBy = who();
   }
 
   function deleteOpname(o) {
     if (o.status !== 'done') {
-      if (!confirm(`Hapus draft ${o.no}? Hasil hitung yang sudah diisi akan hilang.`)) return;
+      if (!allowDel(`Hapus draft ${o.no}? Hasil hitung yang sudah diisi akan hilang.`)) return;
     } else {
       for (const i of opCounted(o)) {
         const p = product(i.productId);
         if (p && opDiff(i) > 0 && stockAt(p, o.warehouseId) < opDiff(i)) return toast(`Tidak bisa dibatalkan: stok "${p.name}" sudah terpakai.`, 'error');
       }
-      if (!confirm(`Batalkan ${o.no}? Penyesuaian stok dari opname ini dikembalikan.`)) return;
+      if (!allowDel(`Batalkan ${o.no}? Penyesuaian stok dari opname ini dikembalikan.`)) return;
       opCounted(o).forEach((i) => { const p = product(i.productId); if (p && opDiff(i)) changeStock(p, o.warehouseId, -opDiff(i)); });
       state.movements = state.movements.filter((m) => m.ref !== o.no);
     }
@@ -1105,7 +1452,7 @@
         const left = state.products.filter((p) => stockAt(p, w.id) !== 0);
         if (left.length) return toast(`Masih ada stok ${left.length} barang di ${w.name}. Pindahkan dulu lewat Transfer Stok.`, 'error');
         if (held.some((h) => heldWh(h) === w.id)) return toast('Masih ada transaksi kasir ditahan di gudang ini.', 'error');
-        if (!confirm(`Hapus ${w.name}? Riwayat transaksinya tetap tersimpan.`)) return;
+        if (!allowDel(`Hapus ${w.name}? Riwayat transaksinya tetap tersimpan.`)) return;
         w.deleted = true; w.isDefault = false;
         if (state.settings.posWarehouse === w.id) state.settings.posWarehouse = '';
         save(); render(); toast(w.name + ' dihapus');
@@ -1265,7 +1612,7 @@
   function createTransfer(date, from, to, items, note) {
     state.counters.transfer = (state.counters.transfer || 0) + 1;
     const no = 'TRF-' + date.slice(0, 7).replace('-', '') + '-' + pad(state.counters.transfer);
-    const t = { id: uid(), no, date, from, to, note: note || '', items: [] };
+    const t = { id: uid(), no, date, from, to, note: note || '', items: [], by: who() };
     items.forEach(({ productId, qty }) => {
       const p = product(productId);
       changeStock(p, from, -qty);
@@ -1283,7 +1630,7 @@
       const p = product(i.productId);
       if (p && stockAt(p, t.to) < i.qty) return toast(`Tidak bisa dibatalkan: stok "${p.name}" di ${whName(t.to)} sudah terpakai.`, 'error');
     }
-    if (!confirm(`Batalkan ${t.no}? Stok dikembalikan ke ${whName(t.from)}.`)) return;
+    if (!allowDel(`Batalkan ${t.no}? Stok dikembalikan ke ${whName(t.from)}.`)) return;
     t.items.forEach((i) => { const p = product(i.productId); if (p) { changeStock(p, t.to, -i.qty); changeStock(p, t.from, i.qty); } });
     state.movements = state.movements.filter((m) => m.ref !== t.no);
     state.transfers = state.transfers.filter((x) => x.id !== t.id);
@@ -1334,7 +1681,7 @@
         <button class="btn btn-primary" id="addBtn">+ ${isSale ? 'Penjualan Baru' : 'Pembelian Baru'}</button>
       </div>
       <div class="table-wrap"><table>
-        <thead><tr><th>No. Faktur</th><th>Tanggal</th><th>${isSale ? 'Pelanggan' : 'Pemasok'}</th><th class="num">Item</th><th class="num">Total</th>${isSale ? '<th class="num">Laba Kotor</th>' : ''}<th class="num">Sisa Tagihan</th><th>Status</th><th></th></tr></thead>
+        <thead><tr><th>No. Faktur</th><th>Tanggal</th><th>${isSale ? 'Pelanggan' : 'Pemasok'}</th><th class="num">Item</th><th class="num">Total</th>${isSale && can('profit') ? '<th class="num">Laba Kotor</th>' : ''}<th class="num">Sisa Tagihan</th><th>Status</th><th></th></tr></thead>
         <tbody id="rows"></tbody>
       </table></div>`;
     const filtered = () => {
@@ -1350,7 +1697,7 @@
         const profit = isSale ? invoiceProfit(s) : 0;
         return `<tr><td><strong>${esc(s.no)}</strong></td><td>${fmtDate(s.date)}</td><td>${esc(s.party) || '<span class="muted">Umum</span>'}</td>
           <td class="num">${s.items.length}</td><td class="num">${rupiah(s.total)}</td>
-          ${isSale ? `<td class="num ${profit < 0 ? 'text-red' : 'text-green'}">${rupiah(profit)}</td>` : ''}
+          ${isSale && can('profit') ? `<td class="num ${profit < 0 ? 'text-red' : 'text-green'}">${rupiah(profit)}</td>` : ''}
           <td class="num">${remainingOf(s) > 0 ? rupiah(remainingOf(s)) : '<span class="muted">-</span>'}</td>
           <td><span class="badge ${statusOf(s)[1]}">${statusOf(s)[0]}</span>${s.returned ? ` <span class="badge badge-gray" title="Retur ${rupiah(s.returned)}">↩ retur</span>` : ''}${s.dueDate && remainingOf(s) > 0 ? `<div class="muted" style="font-size:11px">tempo ${fmtDate(s.dueDate)}</div>` : ''}</td>
           <td class="actions"><button class="btn btn-sm" data-view="${s.id}">Lihat</button><button class="btn btn-sm" data-del="${s.id}">Hapus</button></td></tr>`;
@@ -1581,7 +1928,7 @@
     const now = new Date();
     const inv = Object.assign({
       id: uid(), no, date: o.date, time: pad(now.getHours(), 2) + ':' + pad(now.getMinutes(), 2), party, items, subtotal, discount, total,
-      method: o.credit ? 'Tempo' : o.method, dueDate: o.credit && paidNow < total ? o.dueDate : '', note: o.note || '', payments: [], warehouseId: wh,
+      method: o.credit ? 'Tempo' : o.method, dueDate: o.credit && paidNow < total ? o.dueDate : '', note: o.note || '', payments: [], warehouseId: wh, by: who(),
     }, o.extra || {});
     (isSale ? state.sales : state.purchases).push(inv);
     if (paidNow > 0) {
@@ -1616,6 +1963,7 @@
           ${inv.dueDate && remainingOf(inv) > 0 ? `<div><span>Jatuh tempo</span><span>${fmtDate(inv.dueDate)}</span></div>` : ''}
         </div>
         ${inv.note ? `<p class="muted">Catatan: ${esc(inv.note)}</p>` : ''}
+        ${inv.by ? `<p class="muted no-print" style="font-size:12px">Dicatat oleh ${esc(inv.by)}${inv.time ? ' · ' + inv.time : ''}</p>` : ''}
         ${isSale ? '<p style="text-align:center" class="muted">Terima kasih atas pembelian Anda!</p>' : ''}
       </div>
       ${paymentSection(inv, kind)}
@@ -1657,7 +2005,7 @@
     const due = $('#dueEdit', root);
     if (due) due.onchange = () => { d.dueDate = due.value; save(); toast('Jatuh tempo diperbarui'); };
     $$('[data-delpay]', root).forEach((b) => (b.onclick = () => {
-      if (!confirm('Hapus pembayaran ini? Transaksi kas terkait juga dihapus.')) return;
+      if (!allowDel(`Hapus pembayaran ${rupiah((d.payments.find((x) => x.id === b.dataset.delpay) || {}).amount)} atas ${d.no}? Transaksi kas terkait juga dihapus.`)) return;
       deletePayment(d, b.dataset.delpay);
       save(); render(); refresh(); toast('Pembayaran dihapus');
     }));
@@ -1698,7 +2046,7 @@
         if (p && stockAt(p, wh) < i.qty) return toast(`Tidak bisa dihapus: stok "${p.name}" di ${whName(wh)} sudah terpakai atau dipindahkan.`, 'error');
       }
     }
-    if (!confirm(`Hapus ${inv.no}? Stok dan kas akan dikembalikan.`)) return;
+    if (!allowDel(`Hapus ${inv.no}? Stok dan kas akan dikembalikan.`)) return;
     inv.items.forEach((i) => {
       const p = product(i.productId);
       if (p) changeStock(p, wh, isSale ? i.qty : -i.qty);
@@ -1747,7 +2095,7 @@
     });
     const total = round2(Math.min(items.reduce((a, i) => a + i.qty * i.price, 0), inv.total - (inv.returned || 0)));
     const { cut, refund } = returnSettlement(inv, total);
-    const r = { id: uid(), no, kind, invoiceId: inv.id, invoiceNo: inv.no, party: inv.party, date: o.date, warehouseId: wh, restock, items, total, cut, refund, method: refund > 0 ? o.method : '', reason: o.reason || '' };
+    const r = { id: uid(), no, kind, invoiceId: inv.id, invoiceNo: inv.no, party: inv.party, date: o.date, warehouseId: wh, restock, items, total, cut, refund, method: refund > 0 ? o.method : '', reason: o.reason || '', by: who() };
     items.forEach((i) => {
       const p = product(i.productId);
       if (!p) return;
@@ -1782,7 +2130,7 @@
         if (p && stockAt(p, r.warehouseId) < i.qty) return toast(`Tidak bisa dibatalkan: stok "${p.name}" hasil retur di ${whName(r.warehouseId)} sudah terpakai.`, 'error');
       }
     }
-    if (!confirm(`Batalkan ${r.no}? Stok${r.refund ? ', uang retur' : ''} dan sisa tagihan ${r.invoiceNo} dikembalikan seperti semula.`)) return;
+    if (!allowDel(`Batalkan ${r.no}? Stok${r.refund ? ', uang retur' : ''} dan sisa tagihan ${r.invoiceNo} dikembalikan seperti semula.`)) return;
     r.items.forEach((i) => {
       const p = product(i.productId);
       if (!p) return;
@@ -1806,7 +2154,7 @@
     const card = (label, list) => `<div class="card"><div class="stat-label">${label}</div><div class="stat-value">${rupiah(list.reduce((a, r) => a + r.total, 0))}</div><div class="stat-sub">${list.length} retur bulan ini</div></div>`;
     el.innerHTML = `
       <div class="toolbar"><span class="muted">Barang kembali dari pelanggan atau dikembalikan ke pemasok. Stok, tagihan, dan kas disesuaikan otomatis.</span><span class="spacer"></span>
-        <button class="btn" id="addP">↩ Retur Pembelian</button>
+        ${canPage('pembelian') ? '<button class="btn" id="addP">↩ Retur Pembelian</button>' : ''}
         <button class="btn btn-primary" id="addS">↩ Retur Penjualan</button></div>
       <div class="grid grid-4">${card('Retur Penjualan', sum('sale'))}${card('Retur Pembelian', sum('purchase'))}</div>
       <div class="toolbar mt">
@@ -1836,7 +2184,7 @@
     draw();
     ['kf', 'q', 'from', 'to'].forEach((id) => $('#' + id).addEventListener('input', draw));
     $('#addS').onclick = () => returnForm('sale');
-    $('#addP').onclick = () => returnForm('purchase');
+    if ($('#addP')) $('#addP').onclick = () => returnForm('purchase');
     $('#rows').onclick = (e) => {
       const b = e.target.closest('button');
       if (!b) return;
@@ -2045,7 +2393,7 @@
       if (!b) return;
       const t = state.transactions.find((x) => x.id === (b.dataset.edit || b.dataset.del));
       if (b.dataset.edit) txForm(t.type, t);
-      if (b.dataset.del && confirm('Hapus transaksi ini?')) {
+      if (b.dataset.del && allowDel('Hapus transaksi kas: ' + ((state.transactions.find((x) => x.id === b.dataset.del) || {}).note || '') + '?')) {
         state.transactions = state.transactions.filter((x) => x.id !== t.id);
         save(); render(); toast('Transaksi dihapus');
       }
@@ -2202,9 +2550,10 @@
   };
 
   /** Rekap penjualan & uang masuk hari ini. */
-  function todaySummary(date) {
-    const sales = state.sales.filter((x) => x.date === date);
-    const income = state.transactions.filter((t) => t.date === date && t.type === 'income');
+  function todaySummary(date, by) {
+    const mine = (x) => !by || x.by === by;
+    const sales = state.sales.filter((x) => x.date === date && mine(x));
+    const income = state.transactions.filter((t) => t.date === date && t.type === 'income' && mine(t));
     const byMethod = {};
     income.filter((t) => t.category === CAT_SALE).forEach((t) => (byMethod[t.method || 'Tunai'] = (byMethod[t.method || 'Tunai'] || 0) + t.amount));
     const items = {};
@@ -2212,7 +2561,7 @@
     return {
       count: sales.length, omzet: sales.reduce((a, x) => a + x.total, 0), discount: sales.reduce((a, x) => a + (x.discount || 0), 0),
       profit: sales.reduce((a, x) => a + x.total - x.items.reduce((b, i) => b + i.cost * i.qty, 0), 0),
-      refunds: state.transactions.filter((t) => t.date === date && t.category === CAT_SALE_RET),
+      refunds: state.transactions.filter((t) => t.date === date && t.category === CAT_SALE_RET && mine(t)),
       credit: sales.reduce((a, x) => a + remainingOf(x), 0), byMethod,
       cashIn: income.filter((t) => t.category === CAT_SALE).reduce((a, t) => a + t.amount, 0),
       items: Object.entries(items).sort((a, b) => b[1].total - a[1].total),
@@ -2410,6 +2759,7 @@
       <div class="r-line"></div>
       ${row('No', esc(inv.no))}
       ${row('Tanggal', fmtDate(inv.date) + (inv.time ? ' ' + inv.time : ''))}
+      ${inv.by ? row('Kasir', esc(inv.by)) : ''}
       ${inv.party ? row('Pelanggan', esc(inv.party)) : ''}
       ${copy ? '<div class="r-center">*** SALINAN ***</div>' : ''}
       <div class="r-line"></div>
@@ -2482,9 +2832,12 @@
   }
 
   /** Rekap kasir harian (tutup kasir), bisa dicetak di kertas thermal. */
-  function recapModal(date) {
+  function recapModal(date, by) {
     date = date || today();
-    const t = todaySummary(date);
+    // kasir hanya melihat rekap miliknya sendiri; pemilik/admin bisa memilih per kasir
+    if (currentUser() && !can('allRecap')) by = who();
+    const cashiers = [...new Set(state.sales.filter((x) => x.date === date && x.by).map((x) => x.by))].sort();
+    const t = todaySummary(date, by);
     const n = (v) => Math.round(v).toLocaleString('id-ID');
     const w = Number(state.settings.receiptWidth) === 80 ? 80 : 58;
     const row = (l, r, cls = '') => `<div class="r-row ${cls}"><span>${l}</span><span>${r}</span></div>`;
@@ -2493,11 +2846,12 @@
       <div class="r-center r-biz">${esc(state.settings.name)}</div>
       <div class="r-center">REKAP KASIR</div>
       <div class="r-center">${fmtDate(date)} · dicetak ${pad(now.getHours(), 2)}:${pad(now.getMinutes(), 2)}</div>
+      ${by ? `<div class="r-center">Kasir: ${esc(by)}</div>` : ''}
       <div class="r-line"></div>
       ${row('Jumlah transaksi', t.count)}
       ${row('Total diskon', n(t.discount))}
       ${row('OMZET', n(t.omzet), 'r-total')}
-      ${row('Laba kotor', n(t.profit))}
+      ${can('profit') ? row('Laba kotor', n(t.profit)) : ''}
       <div class="r-line"></div>
       <div>Uang masuk penjualan:</div>
       ${Object.entries(t.byMethod).map(([m, v]) => row('&nbsp;&nbsp;' + esc(m), n(v))).join('') || row('&nbsp;&nbsp;-', '0')}
@@ -2512,7 +2866,8 @@
       <div class="r-feed"></div>
     </div>`;
     openModal('Rekap Kasir', `
-      <div class="toolbar"><label style="margin:0">Tanggal</label><input type="date" id="rcDate" value="${date}" max="${today()}"></div>
+      <div class="toolbar"><label style="margin:0">Tanggal</label><input type="date" id="rcDate" value="${date}" max="${today()}">
+        ${can('allRecap') && (cashiers.length || by) ? `<label style="margin:0">Kasir</label><select id="rcBy"><option value="">Semua kasir</option>${[...new Set([...cashiers, ...(by ? [by] : [])])].map((c) => `<option ${c === by ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>` : ''}</div>
       <div class="receipt-done">
         <div>
           <div class="muted">Omzet</div><div class="stat-value">${rupiah(t.omzet)}</div>
@@ -2524,7 +2879,8 @@
       </div>
       <div class="form-actions"><button class="btn" data-close>Tutup</button><button class="btn btn-primary" id="rcPrint">🧾 Cetak Rekap</button></div>`,
     (root) => {
-      $('#rcDate', root).onchange = (e) => recapModal(e.target.value || today());
+      $('#rcDate', root).onchange = (e) => recapModal(e.target.value || today(), by);
+      if ($('#rcBy', root)) $('#rcBy', root).onchange = (e) => recapModal(date, e.target.value);
       $('#rcPrint', root).onclick = () => printReceipt(html);
     });
   }
@@ -3107,7 +3463,7 @@
       bindPaymentSection(root, 'debt', d, () => viewDebt(d));
       $('#editDebt', root).onclick = () => debtForm(d.kind, d);
       $('#delDebt', root).onclick = () => {
-        if (!confirm(`Hapus ${d.no}? Semua pembayaran dan transaksi kas terkait ikut dihapus.`)) return;
+        if (!allowDel(`Hapus ${d.no}? Semua pembayaran dan transaksi kas terkait ikut dihapus.`)) return;
         state.debts = state.debts.filter((x) => x.id !== d.id);
         state.transactions = state.transactions.filter((tx) => tx.ref !== d.id);
         save(); closeModal(); render(); toast(d.no + ' dihapus');
@@ -3251,6 +3607,7 @@
     const s = state.settings;
     el.innerHTML = `
       <div class="grid grid-2">
+        ${usersCard()}
         <div class="card">
           <h3>Profil Bisnis</h3>
           <form id="profile" class="form-grid">
@@ -3317,7 +3674,7 @@
             <div class="full form-actions"><button class="btn btn-primary">Simpan Kategori</button></div>
           </form>
         </div>
-        <div class="card">
+        ${can('system') ? `<div class="card">
           <h3>Backup &amp; Pemulihan Data</h3>
           <p class="muted">Data tersimpan di browser ini. Lakukan backup secara berkala agar data tidak hilang.</p>
           <div class="toolbar">
@@ -3332,8 +3689,9 @@
             <button class="btn" id="demo">Isi Data Contoh</button>
             <button class="btn btn-danger" id="reset">Hapus Semua Data</button>
           </div>
-        </div>
+        </div>` : ''}
       </div>`;
+    bindUsersCard(el);
 
     bindImageField(el, 'logo', 512, 512, false);
     bindImageField(el, 'signImage', 600, 240, () => $('#rmWhite-signImage', el).checked);
@@ -3396,6 +3754,7 @@
       s.expenseCategories = parse(fd.exp, CAT_PURCHASE);
       save(); render(); toast('Kategori disimpan');
     };
+    if (!can('system')) return;
     $('#backup').onclick = () => downloadFile('backup-bisnis-' + today() + '.json', JSON.stringify(state, null, 2), 'application/json');
     $('#restore').onchange = (e) => {
       const file = e.target.files[0];
@@ -3406,7 +3765,11 @@
           const data = JSON.parse(reader.result);
           if (!Array.isArray(data.products) || !Array.isArray(data.transactions)) throw new Error('format');
           if (!confirm('Data saat ini akan diganti dengan isi backup. Lanjutkan?')) return;
+          logAct('Memulihkan data dari backup ' + file.name);
+          const keepLogs = state.logs;
           state = migrate(data);
+          state.logs = (state.logs.length ? state.logs : keepLogs);
+          logAct('Data dipulihkan dari backup ' + file.name);
           save(); render(); toast('Data berhasil dipulihkan');
         } catch (err) { toast('File backup tidak valid.', 'error'); }
       };
@@ -3415,11 +3778,17 @@
     $('#reset').onclick = () => {
       if (!confirm('Semua data akan dihapus permanen. Yakin?')) return;
       state = structuredClone(DEFAULT_STATE);
+      sessionStorage.removeItem(USER_KEY);
       save(); render(); toast('Semua data dihapus');
     };
     $('#demo').onclick = () => {
       if ((state.products.length || state.transactions.length) && !confirm('Data contoh akan menggantikan data saat ini. Lanjutkan?')) return;
-      seedDemo(); render(); toast('Data contoh ditambahkan');
+      const keep = { users: state.users, recovery: state.recovery, logs: state.logs, autoLockMin: state.settings.autoLockMin };
+      seedDemo();
+      Object.assign(state, { users: keep.users, recovery: keep.recovery, logs: keep.logs });
+      state.settings.autoLockMin = keep.autoLockMin;
+      logAct('Mengisi data contoh');
+      save(); render(); toast('Data contoh ditambahkan');
     };
   }
 
@@ -3588,6 +3957,13 @@
     if (e.target.closest('[data-close]') || e.target.id === 'modal') closeModal();
   });
   document.addEventListener('keydown', (e) => {
+    if (!$('#lock').hidden && $('#modal').hidden) {
+      if (/^\d$/.test(e.key)) lockKey(e.key);
+      else if (e.key === 'Backspace') lockKey('⌫');
+      else if (e.key === 'Enter') lockKey('✓');
+      e.preventDefault();
+      return;
+    }
     if (e.key === 'Escape' && !$('#modal').hidden) {
       closeModal();
       if (currentPage() === 'kasir' && $('#posQ')) $('#posQ').focus();
