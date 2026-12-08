@@ -209,7 +209,9 @@ td.actions .btn { margin-left: 4px; }
 .pos-total { font-size: 22px; font-weight: 800; padding: 4px 0; }
 .pos-change { font-size: 17px; font-weight: 700; }
 .pos-methods, .pos-quick { display: flex; gap: 6px; flex-wrap: wrap; }
-.pos-actions { display: grid; grid-template-columns: auto 1fr; gap: 8px; margin-top: 6px; }
+.pos-actions { display: grid; grid-template-columns: auto auto 1fr; gap: 8px; margin-top: 6px; }
+.btn-held { background: #fef3c7; border-color: #fcd34d; color: #92400e; }
+.held-count { background: #d97706; color: #fff; border-radius: 999px; padding: 0 6px; font-size: 11px; margin-left: 2px; }
 .pos-paybtn { font-size: 16px; padding: 12px; font-weight: 700; }
 .btn:disabled { opacity: .5; cursor: not-allowed; }
 @media (max-width: 1000px) { .pos { grid-template-columns: 1fr; height: auto; } .pos-grid { max-height: 50vh; } .pos-cart { max-height: 40vh; } }

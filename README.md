@@ -10,7 +10,7 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 | **Dashboard** | Saldo kas, penjualan & laba bulan ini, nilai persediaan, grafik arus kas 6 bulan, peringatan stok menipis |
 | **Data Barang** | Tambah/edit/hapus barang (SKU, kategori, satuan, harga beli/jual, margin, stok minimum), filter, export CSV |
 | **Mutasi Stok** | Riwayat stok masuk/keluar, penyesuaian & stok opname |
-| **Kasir (POS)** | Layar kasir cepat: klik barang atau scan barcode, ubah jumlah, diskon Rp/%, Tunai/QRIS/Transfer/Kartu, tombol uang pas & kembalian, struk thermal 58/80 mm, kirim struk via WhatsApp, rekap/tutup kasir harian, pintasan keyboard |
+| **Kasir (POS)** | Layar kasir cepat: klik barang atau scan barcode, ubah jumlah, diskon Rp/%, Tunai/QRIS/Transfer/Kartu, tombol uang pas & kembalian, struk thermal 58/80 mm, tahan transaksi, kirim struk via WhatsApp, rekap/tutup kasir harian, pintasan keyboard |
 | **Penjualan** | Faktur dengan banyak item, diskon, metode bayar, **lunas atau tempo (dengan DP & jatuh tempo)**; stok & kas otomatis; cetak faktur |
 | **Pembelian** | Pembelian dari pemasok, lunas atau tempo; stok bertambah, harga modal dihitung rata-rata tertimbang |
 | **Kas & Keuangan** | Catat pemasukan/pengeluaran lain (gaji, sewa, listrik, dll.), filter per kategori/tanggal, export CSV |
@@ -38,7 +38,8 @@ Kode yang bisa dipakai di template: `{nama}`, `{bisnis}`, `{rincian}`, `{total_s
 ## Cara Pakai Kasir (POS)
 
 - Buka menu **Kasir (POS)**. Klik barang, atau arahkan scanner barcode ke kotak pencarian (scanner USB/Bluetooth biasa mengetik kode lalu Enter). Barcode diisi di Data Barang; SKU juga bisa di-scan/diketik.
-- Pintasan: **F2** cari/scan, **F4** uang diterima, **F9** bayar, **Enter** cetak struk, **Esc** transaksi baru.
+- Pintasan: **F2** cari/scan, **F4** uang diterima, **F9** bayar, **F8** tahan, **F7** daftar ditahan, **Enter** cetak struk, **Esc** transaksi baru.
+- **Tahan transaksi** (⏸ Tahan / F8): simpan keranjang sementara (beri penanda, mis. "Ibu baju merah") untuk melayani pembeli lain. Stok barangnya dipesan sehingga tidak terjual ke pembeli lain. Lanjutkan lewat **⏸ Ditahan** (F7); jika keranjang sedang berisi, keranjang itu otomatis ditahan. Jumlah disesuaikan otomatis bila stok berubah.
 - Diskon bisa ditulis `5000` atau `10%`. Penjualan kasir tercatat sama seperti penjualan biasa (stok, kas, laporan).
 - Keranjang tersimpan otomatis, jadi tidak hilang bila halaman tertutup.
 - **📋 Rekap** menampilkan dan mencetak rekap harian: jumlah transaksi, omzet, uang masuk per metode, dan barang terjual.

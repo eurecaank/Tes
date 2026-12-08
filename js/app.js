@@ -1189,6 +1189,86 @@
     catch (e) { return { items: [], discount: '', party: '', method: 'Tunai', received: '' }; }
   }
   const saveCart = () => localStorage.setItem(CART_KEY, JSON.stringify(pos));
+  // ---- Transaksi ditahan: keranjang disimpan sementara, stoknya dipesan (tidak bisa dijual ke pembeli lain) ----
+  const HELD_KEY = STORAGE_KEY + '-pos-held';
+  let held = (() => { try { return JSON.parse(localStorage.getItem(HELD_KEY) || '[]'); } catch (e) { return []; } })();
+  const saveHeld = () => localStorage.setItem(HELD_KEY, JSON.stringify(held));
+  const heldQty = (pid) => held.reduce((a, h) => a + h.cart.items.filter((i) => i.productId === pid).reduce((b, i) => b + i.qty, 0), 0);
+  /** Stok yang masih bisa dijual = stok − yang dipesan transaksi ditahan. */
+  const available = (p) => Math.max(0, p.stock - heldQty(p.id));
+  const heldTotal = (h) => h.cart.items.reduce((a, i) => a + i.qty * i.price, 0);
+
+  function holdCart(label) {
+    if (!pos.items.length) return false;
+    held.push({ id: uid(), label: (label || '').trim() || pos.party.trim() || 'Pelanggan ' + (held.length + 1), time: new Date().toISOString(), cart: JSON.parse(JSON.stringify(pos)) });
+    saveHeld();
+    resetCart();
+    return true;
+  }
+
+  /** Lanjutkan transaksi ditahan; keranjang yang sedang berjalan ikut ditahan agar tidak hilang. */
+  function resumeHeld(id) {
+    const h = held.find((x) => x.id === id);
+    if (!h) return;
+    held = held.filter((x) => x.id !== id);
+    let swapped = false;
+    if (pos.items.length) { holdCart(''); swapped = true; }
+    pos = Object.assign({ items: [], discount: '', party: '', method: 'Tunai', received: '' }, h.cart, { received: '' });
+    // sesuaikan dengan stok terkini (barang bisa terhapus atau stok berubah sejak ditahan)
+    const notes = [];
+    pos.items = pos.items.filter((i) => {
+      const p = product(i.productId);
+      if (!p) { notes.push('barang terhapus dibuang'); return false; }
+      const av = available(p);
+      if (i.qty > av) { notes.push(`${p.name} disesuaikan ke ${fmtNum(av)}`); i.qty = av; }
+      return i.qty > 0;
+    });
+    saveHeld(); saveCart();
+    toast(`Melanjutkan "${h.label}"` + (swapped ? '; keranjang sebelumnya ditahan' : '') + (notes.length ? ' (' + notes.join(', ') + ')' : ''));
+  }
+
+  function holdModal() {
+    if (!pos.items.length) return toast('Keranjang masih kosong.', 'error');
+    const tt = cartTotals();
+    openModal('Tahan Transaksi', `
+      <form id="hf" class="form-grid">
+        <div class="full muted">${fmtNum(tt.count)} item · ${rupiah(tt.total)}. Stok barangnya dipesan sampai transaksi dilanjutkan atau dihapus.</div>
+        <div class="full"><label>Nama / penanda pembeli</label><input name="label" value="${esc(pos.party)}" placeholder="mis. Ibu baju merah, Meja 3" autocomplete="off"></div>
+        <div class="full form-actions"><button type="button" class="btn" data-close>Batal</button><button class="btn btn-primary">⏸ Tahan (Enter)</button></div>
+      </form>`, (root) => {
+      $('#hf', root).onsubmit = (e) => {
+        e.preventDefault();
+        holdCart($('[name=label]', root).value);
+        closeModal(); render(); toast('Transaksi ditahan');
+      };
+    });
+  }
+
+  function heldModal() {
+    const timeOf = (iso) => { const d = new Date(iso); const day = isoDate(d); return (day === today() ? '' : fmtDate(day) + ' ') + pad(d.getHours(), 2) + ':' + pad(d.getMinutes(), 2); };
+    openModal('Transaksi Ditahan', held.length ? `
+      <p class="muted" style="margin-top:0">Klik <strong>Lanjutkan</strong> untuk memindahkan ke keranjang. Jika keranjang sedang berisi, keranjang itu otomatis ditahan.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Pembeli</th><th>Ditahan</th><th>Barang</th><th class="num">Total</th><th></th></tr></thead>
+        <tbody>${held.map((h) => `<tr>
+          <td><strong>${esc(h.label)}</strong></td><td>${timeOf(h.time)}</td>
+          <td style="white-space:normal;max-width:300px;font-size:12px">${h.cart.items.map((i) => { const p = product(i.productId); return esc(p ? p.name : '(dihapus)') + ' ×' + fmtNum(i.qty); }).join(', ')}</td>
+          <td class="num">${rupiah(heldTotal(h))}</td>
+          <td class="actions"><button class="btn btn-sm" data-hdel="${h.id}">Hapus</button><button class="btn btn-sm btn-primary" data-hres="${h.id}">Lanjutkan</button></td>
+        </tr>`).join('')}</tbody>
+      </table></div>
+      <div class="form-actions"><button class="btn" data-close>Tutup</button></div>`
+      : '<div class="empty">Tidak ada transaksi yang ditahan.</div><div class="form-actions"><button class="btn" data-close>Tutup</button></div>', (root) => {
+      $$('[data-hres]', root).forEach((b) => (b.onclick = () => { resumeHeld(b.dataset.hres); closeModal(); render(); }));
+      $$('[data-hdel]', root).forEach((b) => (b.onclick = () => {
+        if (!confirm('Hapus transaksi ditahan ini? Stoknya kembali bisa dijual.')) return;
+        held = held.filter((x) => x.id !== b.dataset.hdel); saveHeld(); render(); heldModal();
+      }));
+      const first = $('[data-hres]', root);
+      if (first) setTimeout(() => first.focus(), 0);
+    }, true);
+  }
+
   const resetCart = () => { pos = { items: [], discount: '', party: '', method: pos.method === 'Tunai' ? 'Tunai' : pos.method, received: '' }; saveCart(); };
 
   function cartTotals() {
@@ -1201,10 +1281,11 @@
     return { subtotal, discount, total, received, change: Math.max(0, received - total), count: pos.items.reduce((a, i) => a + i.qty, 0) };
   }
 
+  const stockMsg = (p) => `Stok "${p.name}" tinggal ${fmtNum(available(p))} ${p.unit}` + (heldQty(p.id) ? ` (${fmtNum(heldQty(p.id))} dipesan transaksi ditahan).` : '.');
   function cartAdd(p, qty = 1) {
     const line = pos.items.find((i) => i.productId === p.id);
     const inCart = line ? line.qty : 0;
-    if (inCart + qty > p.stock) return toast(`Stok "${p.name}" tinggal ${fmtNum(p.stock)} ${p.unit}.`, 'error');
+    if (inCart + qty > available(p)) return toast(stockMsg(p), 'error');
     if (line) line.qty += qty;
     else pos.items.push({ productId: p.id, qty, price: p.sellPrice });
     saveCart();
@@ -1262,21 +1343,23 @@
         .sort((a, b) => a.name.localeCompare(b.name));
       $('#posGrid').innerHTML = list.length ? list.map((p) => {
         const inCart = (pos.items.find((i) => i.productId === p.id) || {}).qty || 0;
-        const left = p.stock - inCart;
+        const left = available(p) - inCart;
         return `<button class="pos-item ${left <= 0 ? 'out' : ''}" data-id="${p.id}" ${left <= 0 ? 'disabled' : ''}>
           ${inCart ? `<span class="pos-badge">${fmtNum(inCart)}</span>` : ''}
           <span class="pos-item-name">${esc(p.name)}</span>
           <span class="pos-item-price">${rupiah(p.sellPrice)}</span>
-          <span class="pos-item-stock ${p.stock <= p.minStock ? 'text-red' : ''}">${left <= 0 ? 'Habis' : 'Stok ' + fmtNum(left) + ' ' + esc(p.unit)}</span>
+          <span class="pos-item-stock ${p.stock <= p.minStock ? 'text-red' : ''}">${left <= 0 ? (p.stock - inCart > 0 ? 'Dipesan (ditahan)' : 'Habis') : 'Stok ' + fmtNum(left) + ' ' + esc(p.unit)}</span>
         </button>`;
       }).join('') : `<div class="empty" style="grid-column:1/-1">${state.products.length ? 'Barang tidak ditemukan.' : 'Belum ada barang. Tambahkan di menu Data Barang.'}</div>`;
     };
 
     const drawToday = () => {
       const t = todaySummary(today());
-      $('#posToday').innerHTML = `<div><strong>Hari ini</strong> · ${t.count} transaksi · ${rupiah(t.omzet)}</div>
-        <button class="btn btn-sm" id="recapBtn" title="Rekap / tutup kasir">📋 Rekap</button>`;
+      $('#posToday').innerHTML = `<div style="white-space:nowrap" title="${t.count} transaksi hari ini"><strong>Hari ini</strong> · ${t.count} trx · ${rupiah(t.omzet)}</div>
+        <div style="display:flex;gap:6px"><button class="btn btn-sm ${held.length ? 'btn-held' : ''}" id="heldBtn" title="Transaksi ditahan (F7)">⏸ Ditahan${held.length ? ` <span class="held-count">${held.length}</span>` : ''}</button>
+        <button class="btn btn-sm" id="recapBtn" title="Rekap / tutup kasir">📋 Rekap</button></div>`;
       $('#recapBtn').onclick = () => recapModal();
+      $('#heldBtn').onclick = () => heldModal();
     };
 
     const drawCart = () => {
@@ -1307,6 +1390,7 @@
         <input id="posParty" value="${esc(pos.party)}" placeholder="Nama pelanggan (opsional)" list="partyList" autocomplete="off" style="margin-top:8px">${partyDatalist('sale')}
         <div class="pos-actions">
           <button class="btn" id="posClear" ${pos.items.length ? '' : 'disabled'}>Batal</button>
+          <button class="btn" id="posHold" ${pos.items.length ? '' : 'disabled'} title="Tahan transaksi (F8)">⏸ Tahan</button>
           <button class="btn btn-primary pos-paybtn" id="posPay" ${ready ? '' : 'disabled'}>💳 Bayar ${rupiah(tt.total)} <span style="opacity:.7;font-size:12px">(F9)</span></button>
         </div>`;
       bindBottom();
@@ -1323,6 +1407,7 @@
       if ($('#posCash')) $('#posCash').oninput = (e) => { pos.received = e.target.value; saveCart(); refresh('posCash'); };
       $$('[data-method]', el).forEach((b) => (b.onclick = () => { pos.method = b.dataset.method; saveCart(); refresh(); }));
       $$('[data-cash]', el).forEach((b) => (b.onclick = () => { pos.received = b.dataset.cash; saveCart(); refresh(); $('#posPay').focus(); }));
+      $('#posHold').onclick = () => holdModal();
       $('#posClear').onclick = () => { if (confirm('Kosongkan keranjang?')) { resetCart(); refresh(); $('#posQ').focus(); } };
       $('#posPay').onclick = pay;
     }
@@ -1377,7 +1462,7 @@
       const it = pos.items[Number(line.dataset.idx)];
       const p = product(it.productId);
       if (e.target.closest('[data-rm]')) pos.items.splice(Number(line.dataset.idx), 1);
-      else if (e.target.closest('[data-inc]')) { if (it.qty + 1 > p.stock) return toast(`Stok "${p.name}" tinggal ${fmtNum(p.stock)}.`, 'error'); it.qty += 1; }
+      else if (e.target.closest('[data-inc]')) { if (it.qty + 1 > available(p)) return toast(stockMsg(p), 'error'); it.qty += 1; }
       else if (e.target.closest('[data-dec]')) { it.qty -= 1; if (it.qty <= 0) pos.items.splice(Number(line.dataset.idx), 1); }
       else return;
       saveCart(); refresh();
@@ -1388,8 +1473,8 @@
       const it = pos.items[idx];
       const p = product(it.productId);
       const q = num(e.target.value);
-      if (q > p.stock) toast(`Stok "${p.name}" tinggal ${fmtNum(p.stock)}.`, 'error');
-      it.qty = Math.min(Math.max(0, q), p.stock);
+      if (q > available(p)) toast(stockMsg(p), 'error');
+      it.qty = Math.min(Math.max(0, q), available(p));
       if (it.qty <= 0) pos.items.splice(idx, 1);
       saveCart(); refresh();
     });
@@ -2562,6 +2647,8 @@
     if (e.key === 'F2') { e.preventDefault(); $('#posQ').focus(); }
     if (e.key === 'F4') { e.preventDefault(); const c = $('#posCash'); if (c) c.focus(); }
     if (e.key === 'F9') { e.preventDefault(); const b = $('#posPay'); if (b && !b.disabled) b.click(); }
+    if (e.key === 'F8') { e.preventDefault(); holdModal(); }
+    if (e.key === 'F7') { e.preventDefault(); heldModal(); }
   });
   $('#menuBtn').onclick = () => $('#sidebar').classList.toggle('open');
   window.addEventListener('hashchange', () => { closeModal(); render(); });
