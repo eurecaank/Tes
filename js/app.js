@@ -17,11 +17,26 @@
   const NON_PL = new Set([CAT_SALE, CAT_PURCHASE, 'Modal Masuk', 'Prive / Tarik Modal',
     DEBT_CAT.receivable.open, DEBT_CAT.receivable.pay, DEBT_CAT.payable.open, DEBT_CAT.payable.pay]);
 
+  const DEFAULT_WA_TEMPLATE = [
+    'Halo {nama},',
+    '',
+    'Kami dari *{bisnis}* ingin mengingatkan tagihan berikut:',
+    '{rincian}',
+    '',
+    'Total yang perlu dibayar: *{total_sisa}*',
+    '{info_bayar}',
+    '',
+    'Mohon dapat diselesaikan. Abaikan pesan ini jika sudah membayar. Terima kasih 🙏',
+  ].join('\n');
+
   const DEFAULT_STATE = {
     settings: {
       name: 'Bisnis Saya',
       address: '',
       phone: '',
+      ownerWa: '',
+      payInfo: '',
+      waTemplate: DEFAULT_WA_TEMPLATE,
       incomeCategories: [CAT_SALE, 'Pendapatan Lain', 'Modal Masuk'],
       expenseCategories: [CAT_PURCHASE, 'Gaji Karyawan', 'Sewa', 'Listrik & Air', 'Transportasi', 'Pemasaran', 'Operasional Lain', 'Prive / Tarik Modal'],
     },
@@ -31,6 +46,7 @@
     purchases: [],
     transactions: [],
     debts: [],
+    contacts: {},
     counters: { sale: 0, purchase: 0, receivable: 0, payable: 0 },
   };
 
@@ -47,6 +63,8 @@
     const s = Object.assign(structuredClone(DEFAULT_STATE), data);
     s.counters = Object.assign({}, DEFAULT_STATE.counters, s.counters);
     s.debts = s.debts || [];
+    s.contacts = s.contacts || {};
+    s.settings = Object.assign(structuredClone(DEFAULT_STATE.settings), s.settings);
     ['sales', 'purchases'].forEach((k) => s[k].forEach((inv) => {
       if (Array.isArray(inv.payments)) return;
       const tx = s.transactions.find((t) => t.ref === inv.id);
@@ -87,7 +105,8 @@
     toast._t = setTimeout(() => (t.hidden = true), 2600);
   }
 
-  function openModal(title, html, onMount) {
+  function openModal(title, html, onMount, wide) {
+    $('#modal .modal').style.maxWidth = wide ? '980px' : '';
     $('#modalTitle').textContent = title;
     $('#modalBody').innerHTML = html;
     $('#modal').hidden = false;
@@ -173,6 +192,62 @@
     d.payments = d.payments.filter((x) => x.id !== payId);
     state.transactions = state.transactions.filter((t) => t.id !== p.txId);
   }
+
+  // ---------- Kontak & WhatsApp ----------
+  // Nomor disimpan per nama pelanggan (tanpa membedakan huruf besar/kecil).
+  const contactKey = (name) => (name || '').trim().toLowerCase();
+  const phoneOf = (name) => (state.contacts[contactKey(name)] || {}).phone || '';
+  function setPhone(name, phone) {
+    const k = contactKey(name);
+    if (!k) return;
+    const p = normPhone(phone);
+    if (p) state.contacts[k] = { name: name.trim(), phone: p };
+  }
+  /** 0812-3456 / +62 812 / 812... -> 62812... */
+  function normPhone(v) {
+    let d = String(v || '').replace(/\D/g, '');
+    if (!d) return '';
+    if (d.startsWith('0')) d = '62' + d.slice(1);
+    else if (d.startsWith('8')) d = '62' + d;
+    return d;
+  }
+  const validPhone = (p) => /^\d{9,15}$/.test(p);
+  const fmtPhone = (p) => (p ? '+' + p : '');
+  const waUrl = (phone, text) => 'https://wa.me/' + phone + '?text=' + encodeURIComponent(text);
+  function openWa(phone, text) {
+    const w = window.open(waUrl(phone, text), '_blank', 'noopener');
+    if (!w) location.href = waUrl(phone, text); // jika pop-up diblokir
+  }
+
+  function dueText(d) {
+    if (!d.dueDate) return '';
+    const late = daysBetween(d.dueDate, today());
+    return 'jatuh tempo ' + fmtDate(d.dueDate) + (late > 0 ? ` (terlambat ${late} hari)` : late === 0 ? ' (hari ini)' : ` (${-late} hari lagi)`);
+  }
+
+  /** Isi template pesan pengingat untuk satu pelanggan dan satu/lebih dokumen. */
+  function reminderText(party, docs, template) {
+    const tpl = template ?? state.settings.waTemplate ?? DEFAULT_WA_TEMPLATE;
+    const totalRem = docs.reduce((a, d) => a + remainingOf(d), 0);
+    const first = docs[0] || {};
+    const map = {
+      nama: party || 'Bapak/Ibu',
+      bisnis: state.settings.name || '',
+      rincian: docs.map((d) => `• ${d.no} — sisa ${rupiah(remainingOf(d))}${d.dueDate ? ', ' + dueText(d) : ''}`).join('\n'),
+      total_sisa: rupiah(totalRem),
+      no: docs.map((d) => d.no).join(', '),
+      jatuh_tempo: first.dueDate ? fmtDate(first.dueDate) : '-',
+      info_bayar: state.settings.payInfo ? 'Pembayaran dapat ditransfer ke:\n' + state.settings.payInfo : '',
+      telepon: state.settings.phone || '',
+    };
+    return tpl.replace(/\{(\w+)\}/g, (m, k) => (k in map ? map[k] : m)).replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  function markReminded(docs) {
+    const t = today();
+    docs.forEach((d) => { d.reminders = d.reminders || []; d.reminders.push(t); });
+  }
+  const lastReminder = (d) => (d.reminders && d.reminders.length ? d.reminders[d.reminders.length - 1] : '');
 
   /** Ringkasan laba rugi untuk rentang tanggal (inklusif). */
   function profitLoss(from, to) {
@@ -310,7 +385,7 @@
       </div>
 
       <div class="card mt">
-        <div class="toolbar"><h3 style="margin:0">📅 Jatuh Tempo Terdekat</h3><span class="spacer"></span><a class="btn btn-sm" href="#piutang">Piutang</a><a class="btn btn-sm" href="#utang">Utang</a></div>
+        <div class="toolbar"><h3 style="margin:0">📅 Jatuh Tempo Terdekat</h3><span class="spacer"></span><button class="btn btn-sm btn-wa" id="ownerWaBtn">📱 Ringkasan ke WA saya</button><a class="btn btn-sm" href="#piutang">Piutang</a><a class="btn btn-sm" href="#utang">Utang</a></div>
         ${upcoming.length ? `<div class="table-wrap"><table>
           <thead><tr><th>Jatuh Tempo</th><th>Jenis</th><th>No.</th><th>Pihak</th><th class="num">Sisa</th><th>Status</th></tr></thead>
           <tbody>${upcoming.map((x) => `<tr><td>${fmtDate(x.d.dueDate)}</td>
@@ -324,6 +399,7 @@
         <div class="toolbar"><h3 style="margin:0">Transaksi Kas Terakhir</h3><span class="spacer"></span><a class="btn btn-sm" href="#keuangan">Lihat semua</a></div>
         ${txTable(recent, false)}
       </div>`;
+    $('#ownerWaBtn').onclick = () => ownerSummary();
   }
 
   // =========================================================
@@ -563,7 +639,7 @@
       <form id="f">
         <div class="form-grid">
           <div><label>Tanggal</label><input name="date" type="date" value="${today()}" required></div>
-          <div><label>${isSale ? 'Pelanggan' : 'Pemasok'}</label><input name="party" placeholder="${isSale ? 'Umum' : 'Nama pemasok'}"></div>
+          <div><label>${isSale ? 'Pelanggan' : 'Pemasok'}</label><input name="party" placeholder="${isSale ? 'Umum' : 'Nama pemasok'}" list="partyList" autocomplete="off">${partyDatalist(isSale ? 'sale' : 'purchase')}</div>
         </div>
         <div class="table-wrap mt"><table class="items-table">
           <thead><tr><th style="width:45%">Barang</th><th class="num">Qty</th><th class="num">Harga</th><th class="num">Subtotal</th><th></th></tr></thead>
@@ -575,6 +651,7 @@
           <div><label>Status Pembayaran</label><select name="payType"><option value="cash">Lunas (bayar penuh)</option><option value="credit">Tempo / Kredit</option></select></div>
           <div class="credit" hidden><label>Uang Muka / DP (Rp)</label><input name="dp" type="number" min="0" step="any" value="0"></div>
           <div class="credit" hidden><label>Jatuh Tempo</label><input name="dueDate" type="date" value="${addDays(today(), 30)}"></div>
+          ${isSale ? '<div class="credit" hidden><label>No. WhatsApp Pelanggan (untuk pengingat)</label><input name="phone" type="tel" placeholder="08xx..."></div>' : ''}
           <div class="pay-method"><label>Metode Pembayaran</label><select name="method">${METHOD_OPTIONS}</select></div>
           <div class="full"><label>Catatan</label><input name="note"></div>
         </div>
@@ -615,6 +692,8 @@
         recalc();
       };
       $('[name=payType]', root).addEventListener('change', togglePay);
+      const phoneInput = $('[name=phone]', root);
+      if (phoneInput) $('[name=party]', root).addEventListener('change', (e) => { if (!phoneInput.value) phoneInput.value = phoneOf(e.target.value); });
       $('[name=dp]', root).addEventListener('input', togglePay);
       addRow();
       $('#addItem', root).onclick = () => { addRow(); recalc(); };
@@ -668,6 +747,7 @@
         const paidNow = credit ? Math.min(num(fd.dp), total) : total;
         if (credit && !fd.party.trim()) return toast(`Isi nama ${isSale ? 'pelanggan' : 'pemasok'} untuk transaksi tempo.`, 'error');
         if (credit && !fd.dueDate) return toast('Isi tanggal jatuh tempo.', 'error');
+        if (fd.phone) setPhone(fd.party, fd.phone);
         const counterKey = isSale ? 'sale' : 'purchase';
         state.counters[counterKey] = (state.counters[counterKey] || 0) + 1;
         const ym = fd.date.slice(0, 7).replace('-', '');
@@ -732,7 +812,7 @@
         ${inv.note ? `<p class="muted">Catatan: ${esc(inv.note)}</p>` : ''}
         ${isSale ? '<p style="text-align:center" class="muted">Terima kasih atas pembelian Anda!</p>' : ''}
       </div>
-      ${paymentSection(inv)}
+      ${paymentSection(inv, kind)}
       <div class="form-actions no-print"><button class="btn" data-close>Tutup</button><button class="btn btn-primary" id="printBtn">🖨 Cetak</button></div>`,
     (root) => {
       $('#printBtn', root).onclick = () => window.print();
@@ -741,13 +821,16 @@
   }
 
   /** Riwayat pembayaran + tombol bayar, dipakai di detail faktur & catatan piutang/utang. */
-  function paymentSection(d) {
+  function paymentSection(d, src) {
     const rem = remainingOf(d);
+    const canWa = rem > 0 && kindOfSrc(src, d) === 'receivable';
     return `<div class="card mt no-print" style="background:#f9fafb">
       <div class="toolbar"><h3 style="margin:0">Riwayat Pembayaran</h3><span class="spacer"></span>
         ${rem > 0 ? `<label style="margin:0">Jatuh tempo</label><input type="date" id="dueEdit" value="${esc(d.dueDate || '')}">
+        ${canWa ? '<button class="btn btn-sm btn-wa" id="waBtn">📱 Ingatkan via WA</button>' : ''}
         <button class="btn btn-primary btn-sm" id="payBtn">+ Catat Pembayaran</button>` : ''}
       </div>
+      ${canWa && lastReminder(d) ? `<div class="muted" style="font-size:12px;margin:-8px 0 10px">Sudah diingatkan ${d.reminders.length}× · terakhir ${fmtDate(lastReminder(d))}</div>` : ''}
       ${d.payments.length ? `<div class="table-wrap"><table>
         <thead><tr><th>Tanggal</th><th>Metode</th><th>Keterangan</th><th class="num">Jumlah</th><th></th></tr></thead>
         <tbody>${d.payments.map((p) => `<tr><td>${fmtDate(p.date)}</td><td>${esc(p.method) || '-'}</td><td>${esc(p.note)}</td>
@@ -758,6 +841,8 @@
 
   function bindPaymentSection(root, src, d, refresh) {
     const payBtn = $('#payBtn', root);
+    const waBtn = $('#waBtn', root);
+    if (waBtn) waBtn.onclick = () => reminderModal(d.party, [d], refresh);
     if (payBtn) payBtn.onclick = () => payForm(src, d, refresh);
     const due = $('#dueEdit', root);
     if (due) due.onchange = () => { d.dueDate = due.value; save(); toast('Jatuh tempo diperbarui'); };
@@ -967,6 +1052,7 @@
         <select id="sf"><option value="open">Belum lunas</option><option value="late">Jatuh tempo</option><option value="paid">Lunas</option><option value="">Semua</option></select>
         <select id="srcf"><option value="">Semua sumber</option><option value="inv">Dari ${isRec ? 'penjualan' : 'pembelian'}</option><option value="debt">Catatan manual</option></select>
         <span class="spacer"></span>
+        ${isRec ? '<button class="btn" id="contactsBtn">📇 Kontak</button><button class="btn btn-wa" id="bulkWaBtn">📱 Kirim Pengingat WA</button>' : ''}
         <button class="btn" id="exportBtn">⬇ Export CSV</button>
         <button class="btn btn-primary" id="addBtn">+ ${isRec ? 'Piutang' : 'Utang'} Lain</button>
       </div>
@@ -995,14 +1081,18 @@
           <td><strong>${esc(d.no)}</strong></td><td>${fmtDate(d.date)}</td><td>${esc(d.party)}</td><td>${esc(desc)}</td>
           <td>${d.dueDate ? fmtDate(d.dueDate) : '-'}${late > 0 ? `<div class="text-red" style="font-size:11px">terlambat ${late} hari</div>` : rem > 0 && d.dueDate && late > -8 ? `<div class="muted" style="font-size:11px">${-late === 0 ? 'hari ini' : -late + ' hari lagi'}</div>` : ''}</td>
           <td class="num">${rupiah(d.total)}</td><td class="num">${rupiah(paidOf(d))}</td><td class="num"><strong>${rem > 0 ? rupiah(rem) : '-'}</strong></td>
-          <td><span class="badge ${cls}">${st}</span></td>
-          <td class="actions">${rem > 0 ? `<button class="btn btn-sm btn-primary" data-pay="${d.id}">${isRec ? 'Terima' : 'Bayar'}</button>` : ''}<button class="btn btn-sm" data-view="${d.id}">Detail</button></td>
+          <td><span class="badge ${cls}">${st}</span>${isRec && rem > 0 && lastReminder(d) ? `<div class="muted" style="font-size:11px" title="Pengingat WhatsApp">📱 ${fmtDate(lastReminder(d))}</div>` : ''}</td>
+          <td class="actions">${isRec && rem > 0 ? `<button class="btn btn-sm btn-wa" data-wa="${d.id}" title="Ingatkan via WhatsApp">📱 WA</button>` : ''}${rem > 0 ? `<button class="btn btn-sm btn-primary" data-pay="${d.id}">${isRec ? 'Terima' : 'Bayar'}</button>` : ''}<button class="btn btn-sm" data-view="${d.id}">Detail</button></td>
         </tr>`;
       }).join('') : `<tr><td colspan="10" class="empty">Tidak ada data.</td></tr>`;
     };
     draw();
     ['q', 'sf', 'srcf'].forEach((id) => $('#' + id).addEventListener('input', draw));
     $('#addBtn').onclick = () => debtForm(kind);
+    if (isRec) {
+      $('#contactsBtn').onclick = () => contactsModal();
+      $('#bulkWaBtn').onclick = () => bulkReminderModal();
+    }
     $('#exportBtn').onclick = () => {
       const rows = [['No', 'Tanggal', partyLabel, 'Keterangan', 'Jatuh Tempo', 'Total', 'Dibayar', 'Sisa', 'Status']];
       filtered().forEach(({ src, d }) => rows.push([d.no, d.date, d.party, src === 'debt' ? d.description : d.items.map((i) => i.name).join('; '), d.dueDate || '', d.total, paidOf(d), remainingOf(d), statusOf(d)[0]]));
@@ -1011,12 +1101,174 @@
     $('#rows').onclick = (e) => {
       const b = e.target.closest('button');
       if (!b) return;
-      const x = docsOf(kind).find((o) => o.d.id === (b.dataset.pay || b.dataset.view));
+      const x = docsOf(kind).find((o) => o.d.id === (b.dataset.pay || b.dataset.view || b.dataset.wa));
       if (!x) return;
-      if (b.dataset.pay) payForm(x.src, x.d);
+      if (b.dataset.wa) reminderModal(x.d.party, [x.d]);
+      else if (b.dataset.pay) payForm(x.src, x.d);
       else if (x.src === 'debt') viewDebt(x.d);
       else viewInvoice(x.src, x.d);
     };
+  }
+
+  function partyDatalist(src) {
+    const names = new Set(Object.values(state.contacts).map((c) => c.name));
+    if (src !== 'purchase') state.sales.forEach((x) => x.party && names.add(x.party));
+    if (src !== 'sale') state.purchases.forEach((x) => x.party && names.add(x.party));
+    state.debts.forEach((x) => x.party && names.add(x.party));
+    return `<datalist id="partyList">${[...names].sort().map((n) => `<option value="${esc(n)}">`).join('')}</datalist>`;
+  }
+
+  /** Susun & kirim pesan pengingat ke satu pelanggan. */
+  function reminderModal(party, docs, after) {
+    openModal('Pengingat WhatsApp — ' + (party || 'Pelanggan'), `
+      <form id="wf" class="form-grid">
+        <div class="full muted">${docs.length} tagihan · total sisa <strong class="text-red">${rupiah(docs.reduce((a, d) => a + remainingOf(d), 0))}</strong></div>
+        <div class="full"><label>No. WhatsApp ${esc(party)}</label><input name="phone" type="tel" value="${esc(phoneOf(party))}" placeholder="08xx atau +62..." required></div>
+        <div class="full"><label>Pesan (bisa diubah sebelum dikirim)</label><textarea name="text" rows="12">${esc(reminderText(party, docs))}</textarea></div>
+        <div class="full muted" style="font-size:12px">WhatsApp akan terbuka dengan pesan ini; tekan <strong>Kirim</strong> di WhatsApp untuk mengirimkannya. Nomor akan disimpan untuk pengingat berikutnya.</div>
+        <div class="full form-actions"><button type="button" class="btn" data-close>Batal</button><button class="btn btn-wa">📱 Buka WhatsApp</button></div>
+      </form>`, (root) => {
+      $('#wf', root).onsubmit = (e) => {
+        e.preventDefault();
+        const fd = Object.fromEntries(new FormData(e.target));
+        const phone = normPhone(fd.phone);
+        if (!validPhone(phone)) return toast('Nomor WhatsApp tidak valid.', 'error');
+        setPhone(party, phone);
+        markReminded(docs);
+        save();
+        openWa(phone, fd.text);
+        render();
+        toast('Pengingat dibuka di WhatsApp');
+        if (after) after(); else closeModal();
+      };
+    });
+  }
+
+  /** Daftar pelanggan yang perlu diingatkan, satu pesan per pelanggan. */
+  function bulkReminderModal(filter = 'late') {
+    const t = today();
+    const pick = (d) => filter === 'all' || (d.dueDate && (filter === 'late' ? d.dueDate < t : daysBetween(t, d.dueDate) <= Number(filter)));
+    const groups = {};
+    openDocs('receivable').filter((x) => pick(x.d)).forEach(({ d }) => {
+      const k = contactKey(d.party) || '(tanpa nama)';
+      (groups[k] = groups[k] || { party: d.party, docs: [] }).docs.push(d);
+    });
+    const list = Object.values(groups).sort((a, b) => b.docs.reduce((s, d) => s + remainingOf(d), 0) - a.docs.reduce((s, d) => s + remainingOf(d), 0));
+    openModal('Kirim Pengingat Jatuh Tempo', `
+      <div class="toolbar">
+        <label style="margin:0">Tampilkan</label>
+        <select id="wfFilter">
+          <option value="late">Sudah jatuh tempo</option><option value="3">Jatuh tempo ≤ 3 hari (termasuk terlambat)</option>
+          <option value="7">Jatuh tempo ≤ 7 hari (termasuk terlambat)</option><option value="all">Semua yang belum lunas</option>
+        </select>
+      </div>
+      <p class="muted" style="margin-top:0">Satu pesan per pelanggan berisi semua tagihannya. Klik <strong>Kirim</strong> satu per satu; WhatsApp akan terbuka di tab baru.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Pelanggan</th><th>No. WhatsApp</th><th class="num">Tagihan</th><th class="num">Total Sisa</th><th>Terakhir Diingatkan</th><th></th></tr></thead>
+        <tbody>${list.length ? list.map((g, i) => {
+          const last = g.docs.map(lastReminder).sort().pop();
+          return `<tr data-i="${i}"><td><strong>${esc(g.party)}</strong></td>
+            <td><input class="wphone" type="tel" value="${esc(phoneOf(g.party))}" placeholder="08xx..." style="width:150px"></td>
+            <td class="num">${g.docs.length}</td><td class="num">${rupiah(g.docs.reduce((a, d) => a + remainingOf(d), 0))}</td>
+            <td>${last ? fmtDate(last) + (last === t ? ' <span class="badge badge-green">hari ini</span>' : '') : '<span class="muted">belum pernah</span>'}</td>
+            <td class="actions"><button class="btn btn-sm" data-edit="${i}">Ubah pesan</button><button class="btn btn-sm btn-wa" data-send="${i}">📱 Kirim</button></td></tr>`;
+        }).join('') : '<tr><td colspan="6" class="empty">Tidak ada tagihan yang perlu diingatkan 👍</td></tr>'}</tbody>
+      </table></div>
+      <div class="form-actions"><button class="btn" data-close>Selesai</button></div>`, (root) => {
+      $('#wfFilter', root).value = filter;
+      $('#wfFilter', root).onchange = (e) => bulkReminderModal(e.target.value);
+      root.querySelector('tbody').onclick = (e) => {
+        const b = e.target.closest('button');
+        if (!b) return;
+        const tr = b.closest('tr');
+        const g = list[Number(tr.dataset.i)];
+        const phoneVal = $('.wphone', tr).value;
+        if (phoneVal) setPhone(g.party, phoneVal);
+        if (b.dataset.edit) return reminderModal(g.party, g.docs, () => bulkReminderModal(filter));
+        const phone = normPhone(phoneVal);
+        if (!validPhone(phone)) return toast('Isi nomor WhatsApp ' + g.party + ' dulu.', 'error');
+        markReminded(g.docs);
+        save();
+        openWa(phone, reminderText(g.party, g.docs));
+        b.textContent = '✓ Terkirim';
+        b.classList.remove('btn-wa');
+        render();
+      };
+    }, true);
+  }
+
+  function contactsModal() {
+    const names = new Set(Object.values(state.contacts).map((c) => c.name));
+    openDocs('receivable').forEach(({ d }) => d.party && names.add(d.party));
+    const rows = [...names].sort((a, b) => a.localeCompare(b));
+    openModal('Kontak WhatsApp Pelanggan', `
+      <p class="muted" style="margin-top:0">Nomor dipakai untuk pengingat jatuh tempo. Format bebas: 0812..., +62812..., atau 812...</p>
+      <form id="cf">
+        <div class="table-wrap"><table>
+          <thead><tr><th>Nama</th><th>No. WhatsApp</th><th class="num">Sisa Piutang</th></tr></thead>
+          <tbody>${rows.length ? rows.map((n) => {
+            const rem = openDocs('receivable').filter((x) => contactKey(x.d.party) === contactKey(n)).reduce((a, x) => a + remainingOf(x.d), 0);
+            return `<tr><td>${esc(n)}</td><td><input type="tel" data-name="${esc(n)}" value="${esc(phoneOf(n))}" placeholder="belum diisi"></td><td class="num">${rem ? rupiah(rem) : '<span class="muted">-</span>'}</td></tr>`;
+          }).join('') : '<tr><td colspan="3" class="empty">Belum ada pelanggan.</td></tr>'}</tbody>
+        </table></div>
+        <div class="form-grid mt">
+          <div><label>Tambah nama</label><input id="newName"></div>
+          <div><label>No. WhatsApp</label><input id="newPhone" type="tel"></div>
+        </div>
+        <div class="form-actions"><button type="button" class="btn" data-close>Batal</button><button class="btn btn-primary">Simpan Kontak</button></div>
+      </form>`, (root) => {
+      $('#cf', root).onsubmit = (e) => {
+        e.preventDefault();
+        let bad = '';
+        $$('input[data-name]', root).forEach((inp) => {
+          const k = contactKey(inp.dataset.name);
+          if (!inp.value.trim()) { delete state.contacts[k]; return; }
+          if (!validPhone(normPhone(inp.value))) bad = inp.dataset.name;
+          else setPhone(inp.dataset.name, inp.value);
+        });
+        const nn = $('#newName', root).value.trim(), np = $('#newPhone', root).value;
+        if (nn && np) { if (validPhone(normPhone(np))) setPhone(nn, np); else bad = nn; }
+        save();
+        if (bad) return toast('Nomor untuk "' + bad + '" tidak valid.', 'error');
+        closeModal(); render(); toast('Kontak disimpan');
+      };
+    });
+  }
+
+  /** Ringkasan piutang & utang yang jatuh tempo, dikirim ke WhatsApp pemilik. */
+  function ownerSummaryText(days = 7) {
+    const t = today();
+    const sect = (kind, title) => {
+      const docs = openDocs(kind).map((x) => x.d).filter((d) => d.dueDate && daysBetween(t, d.dueDate) <= days)
+        .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+      if (!docs.length) return `*${title}:* tidak ada ✅`;
+      const total = docs.reduce((a, d) => a + remainingOf(d), 0);
+      return `*${title}* (${docs.length}, total ${rupiah(total)}):\n` +
+        docs.map((d) => `• ${d.no} ${d.party ? '— ' + d.party : ''}: ${rupiah(remainingOf(d))}, ${dueText(d)}`).join('\n');
+    };
+    return [`📅 *Ringkasan Jatuh Tempo — ${state.settings.name}*`, fmtDate(t), '',
+      sect('receivable', 'Piutang yang perlu ditagih'), '', sect('payable', 'Utang yang perlu dibayar'), '',
+      `Total piutang berjalan: ${rupiah(outstanding('receivable'))}`, `Total utang berjalan: ${rupiah(outstanding('payable'))}`].join('\n');
+  }
+
+  function ownerSummary() {
+    const phone = normPhone(state.settings.ownerWa || state.settings.phone);
+    openModal('Kirim Ringkasan Jatuh Tempo ke WhatsApp Saya', `
+      <form id="of" class="form-grid">
+        <div class="full"><label>No. WhatsApp Anda</label><input name="phone" type="tel" value="${esc(phone)}" placeholder="08xx..." required></div>
+        <div class="full"><label>Pesan</label><textarea name="text" rows="14">${esc(ownerSummaryText())}</textarea></div>
+        <div class="full muted" style="font-size:12px">Berisi piutang & utang yang terlambat atau jatuh tempo dalam 7 hari. Cocok sebagai catatan harian untuk diri sendiri atau dikirim ke rekan bisnis.</div>
+        <div class="full form-actions"><button type="button" class="btn" data-close>Batal</button><button class="btn btn-wa">📱 Buka WhatsApp</button></div>
+      </form>`, (root) => {
+      $('#of', root).onsubmit = (e) => {
+        e.preventDefault();
+        const fd = Object.fromEntries(new FormData(e.target));
+        const p = normPhone(fd.phone);
+        if (!validPhone(p)) return toast('Nomor WhatsApp tidak valid.', 'error');
+        state.settings.ownerWa = p;
+        save(); openWa(p, fd.text); closeModal();
+      };
+    });
   }
 
   function debtForm(kind, d) {
@@ -1029,7 +1281,9 @@
           : 'Untuk utang di luar faktur pembelian: pinjaman bank/koperasi, pinjaman pribadi, atau saldo utang lama sebelum memakai aplikasi.'}</div>
         <div><label>Tanggal</label><input name="date" type="date" value="${d.date}" required ${isNew ? '' : 'disabled'}></div>
         <div><label>Jatuh Tempo</label><input name="dueDate" type="date" value="${esc(d.dueDate)}"></div>
-        <div class="full"><label>${isRec ? 'Nama Peminjam / Pelanggan' : 'Nama Kreditur / Pemasok'}</label><input name="party" value="${esc(d.party)}" required></div>
+        <div class="${isRec ? '' : 'full'}"><label>${isRec ? 'Nama Peminjam / Pelanggan' : 'Nama Kreditur / Pemasok'}</label><input name="party" value="${esc(d.party)}" required list="partyList"></div>
+        ${isRec ? `<div><label>No. WhatsApp (untuk pengingat)</label><input name="phone" type="tel" value="${esc(phoneOf(d.party))}" placeholder="08xx..."></div>` : ''}
+        ${partyDatalist()}
         <div class="full"><label>Keterangan</label><input name="description" value="${esc(d.description)}" placeholder="${isRec ? 'mis. Kasbon karyawan' : 'mis. Pinjaman modal Bank'}"></div>
         <div class="full"><label>Jumlah (Rp)</label><input name="total" type="number" min="1" step="any" value="${d.total}" required ${isNew ? '' : 'disabled'}></div>
         ${isNew ? `<div class="full"><label style="display:flex;gap:8px;align-items:center;color:var(--text)"><input type="checkbox" name="cash" checked style="width:auto">
@@ -1040,6 +1294,7 @@
       $('#f', root).onsubmit = (e) => {
         e.preventDefault();
         const fd = Object.fromEntries(new FormData(e.target));
+        if (isRec && fd.phone) setPhone(fd.party, fd.phone);
         if (!isNew) {
           Object.assign(d, { party: fd.party.trim(), description: fd.description.trim(), dueDate: fd.dueDate });
           save(); render(); viewDebt(d); toast('Catatan diperbarui');
@@ -1070,7 +1325,7 @@
       <div class="report-row"><span>Total</span><span>${rupiah(d.total)}</span></div>
       <div class="report-row"><span>Sudah dibayar</span><span>${rupiah(paidOf(d))}</span></div>
       <div class="report-row total"><span>Sisa</span><span>${remainingOf(d) > 0 ? rupiah(remainingOf(d)) : 'LUNAS'}</span></div>
-      ${paymentSection(d)}
+      ${paymentSection(d, 'debt')}
       <div class="form-actions"><button class="btn" id="delDebt">Hapus</button><button class="btn" id="editDebt">Edit</button><button class="btn btn-primary" data-close>Tutup</button></div>`,
     (root) => {
       bindPaymentSection(root, 'debt', d, () => viewDebt(d));
@@ -1188,8 +1443,19 @@
           <form id="profile" class="form-grid">
             <div class="full"><label>Nama Bisnis</label><input name="name" value="${esc(s.name)}" required></div>
             <div class="full"><label>Alamat</label><input name="address" value="${esc(s.address)}"></div>
-            <div class="full"><label>Telepon</label><input name="phone" value="${esc(s.phone)}"></div>
+            <div class="full"><label>Telepon Bisnis</label><input name="phone" value="${esc(s.phone)}"></div>
             <div class="full form-actions"><button class="btn btn-primary">Simpan Profil</button></div>
+          </form>
+        </div>
+        <div class="card">
+          <h3>📱 Pengingat WhatsApp</h3>
+          <form id="wa" class="form-grid">
+            <div class="full"><label>No. WhatsApp Anda (untuk ringkasan jatuh tempo)</label><input name="ownerWa" type="tel" value="${esc(s.ownerWa)}" placeholder="08xx..."></div>
+            <div class="full"><label>Info Pembayaran (rekening / e-wallet)</label><textarea name="payInfo" rows="2" placeholder="mis. BCA 1234567890 a.n. Toko Sumber Rejeki">${esc(s.payInfo)}</textarea></div>
+            <div class="full"><label>Template Pesan Pengingat</label><textarea name="waTemplate" rows="9">${esc(s.waTemplate)}</textarea>
+              <div class="muted" style="font-size:12px;margin-top:4px">Kode yang bisa dipakai: <code>{nama}</code> <code>{bisnis}</code> <code>{rincian}</code> <code>{total_sisa}</code> <code>{no}</code> <code>{jatuh_tempo}</code> <code>{info_bayar}</code> <code>{telepon}</code></div></div>
+            <div class="full"><label>Contoh pesan</label><pre id="waPreview" style="white-space:pre-wrap;background:#ecfdf5;border:1px solid #bbf7d0;border-radius:8px;padding:10px;margin:0;font:inherit;font-size:13px"></pre></div>
+            <div class="full form-actions"><button type="button" class="btn" id="waReset">Kembalikan Template Awal</button><button class="btn btn-primary">Simpan</button></div>
           </form>
         </div>
         <div class="card">
@@ -1223,6 +1489,24 @@
       const fd = Object.fromEntries(new FormData(e.target));
       Object.assign(s, { name: fd.name.trim(), address: fd.address.trim(), phone: fd.phone.trim() });
       save(); render(); toast('Profil disimpan');
+    };
+    const waPreview = () => {
+      const sample = [{ no: 'INV-' + today().slice(0, 7).replace('-', '') + '-0001', total: 450000, payments: [{ amount: 150000 }], dueDate: addDays(today(), -3) }];
+      const fd = Object.fromEntries(new FormData($('#wa')));
+      const keep = { payInfo: s.payInfo };
+      s.payInfo = fd.payInfo.trim();
+      $('#waPreview').textContent = reminderText('Bu Siti', sample, fd.waTemplate);
+      s.payInfo = keep.payInfo;
+    };
+    waPreview();
+    $('#wa').addEventListener('input', waPreview);
+    $('#waReset').onclick = () => { $('#wa [name=waTemplate]').value = DEFAULT_WA_TEMPLATE; waPreview(); };
+    $('#wa').onsubmit = (e) => {
+      e.preventDefault();
+      const fd = Object.fromEntries(new FormData(e.target));
+      if (fd.ownerWa && !validPhone(normPhone(fd.ownerWa))) return toast('Nomor WhatsApp tidak valid.', 'error');
+      Object.assign(s, { ownerWa: normPhone(fd.ownerWa), payInfo: fd.payInfo.trim(), waTemplate: fd.waTemplate.trim() || DEFAULT_WA_TEMPLATE });
+      save(); render(); toast('Pengaturan WhatsApp disimpan');
     };
     $('#cats').onsubmit = (e) => {
       e.preventDefault();
@@ -1264,6 +1548,9 @@
     state.settings.name = 'Toko Sumber Rejeki';
     state.settings.address = 'Jl. Merdeka No. 10, Bandung';
     state.settings.phone = '0812-3456-7890';
+    state.settings.payInfo = 'BCA 1234567890 a.n. Toko Sumber Rejeki';
+    [['Warung Maju', '081211112222'], ['Warung Berkah', '081333334444'], ['Pak Rahmat', '085655556666'], ['Bu Siti', '081277778888']]
+      .forEach(([n, p]) => setPhone(n, p));
     const items = [
       ['BRG-0001', 'Beras Premium 5kg', 'Sembako', 'karung', 62000, 72000, 5],
       ['BRG-0002', 'Minyak Goreng 2L', 'Sembako', 'botol', 31000, 36000, 10],

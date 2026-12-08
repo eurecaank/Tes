@@ -14,6 +14,7 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 | **Pembelian** | Pembelian dari pemasok, lunas atau tempo; stok bertambah, harga modal dihitung rata-rata tertimbang |
 | **Kas & Keuangan** | Catat pemasukan/pengeluaran lain (gaji, sewa, listrik, dll.), filter per kategori/tanggal, export CSV |
 | **Piutang** | Tagihan ke pelanggan: sisa, jatuh tempo, umur piutang, rekap per pelanggan, terima pembayaran bertahap, piutang lain (kasbon, pinjaman, saldo awal) |
+| **Pengingat WhatsApp** | Ingatkan pelanggan per faktur atau massal (satu pesan per pelanggan berisi semua tagihannya), buku kontak WhatsApp, riwayat pengingat, ringkasan jatuh tempo harian ke WhatsApp pemilik, template pesan & info rekening bisa diatur |
 | **Utang** | Kewajiban ke pemasok/kreditur: sisa, jatuh tempo, umur utang, bayar bertahap, utang lain (pinjaman bank, saldo awal) |
 | **Laporan** | Laba rugi (pendapatan, HPP, laba kotor, beban, laba bersih), ringkasan arus kas, posisi keuangan (kas, piutang, persediaan, utang, ekuitas), barang terlaris |
 | **Pengaturan** | Profil bisnis, kategori keuangan, backup/restore JSON, data contoh, reset |
@@ -24,6 +25,12 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 2. Untuk mencoba cepat: **Pengaturan → Isi Data Contoh**.
 3. Untuk mulai sungguhan: isi **Profil Bisnis**, tambahkan **Data Barang**, lalu catat **Pembelian** dan **Penjualan**.
 4. Lakukan **Backup** secara berkala (Pengaturan → Download Backup), karena data hanya tersimpan di browser tersebut.
+
+## Cara Kerja Pengingat WhatsApp
+
+Aplikasi tidak mengirim pesan sendiri (tidak ada server). Saat Anda klik **📱 WA / Kirim**, WhatsApp (aplikasi atau WhatsApp Web) terbuka lewat tautan resmi `wa.me` dengan pesan yang sudah terisi; tinggal tekan **Kirim**. Nomor bisa ditulis `0812...`, `+62812...`, atau `812...` dan otomatis diubah ke format internasional.
+
+Kode yang bisa dipakai di template: `{nama}`, `{bisnis}`, `{rincian}`, `{total_sisa}`, `{no}`, `{jatuh_tempo}`, `{info_bayar}`, `{telepon}`.
 
 ## Catatan Akuntansi
 
