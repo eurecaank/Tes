@@ -42,6 +42,8 @@
       signName: '',
       signTitle: 'Pemilik',
       letterDays: 7, // batas waktu pembayaran di surat tagihan (hari)
+      logo: '', // gambar (data URL) untuk kop faktur, surat & sidebar
+      signImage: '', // gambar tanda tangan / cap untuk surat tagihan
       payInfo: '',
       waTemplate: DEFAULT_WA_TEMPLATE,
       incomeCategories: [CAT_SALE, 'Pendapatan Lain', 'Modal Masuk'],
@@ -81,7 +83,16 @@
     }));
     return s;
   }
-  function save() { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
+  function save() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      return true;
+    } catch (e) {
+      console.error(e);
+      toast('Penyimpanan browser penuh. Hapus gambar yang besar atau lakukan backup lalu bersihkan data lama.', 'error');
+      return false;
+    }
+  }
 
   // ---------- Utils ----------
   const $ = (sel, root = document) => root.querySelector(sel);
@@ -141,6 +152,44 @@
     window.addEventListener('afterprint', done);
     window.print();
   }
+
+  /**
+   * Baca file gambar, perkecil agar hemat penyimpanan, kembalikan data URL PNG.
+   * removeWhite: jadikan latar terang transparan (untuk foto tanda tangan di kertas).
+   */
+  function loadImage(file, maxW, maxH, removeWhite) {
+    return new Promise((resolve, reject) => {
+      if (!file || !/^image\//.test(file.type)) return reject(new Error('Pilih file gambar (PNG/JPG).'));
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Gagal membaca file.'));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('File gambar tidak dapat dibuka.'));
+        img.onload = () => {
+          const scale = Math.min(1, maxW / img.width, maxH / img.height);
+          const c = document.createElement('canvas');
+          c.width = Math.max(1, Math.round(img.width * scale));
+          c.height = Math.max(1, Math.round(img.height * scale));
+          const ctx = c.getContext('2d');
+          ctx.drawImage(img, 0, 0, c.width, c.height);
+          if (removeWhite) {
+            const data = ctx.getImageData(0, 0, c.width, c.height);
+            const px = data.data;
+            for (let i = 0; i < px.length; i += 4) {
+              const lum = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+              if (lum > 175) px[i + 3] = 0;
+              else if (lum > 120) px[i + 3] = Math.round(px[i + 3] * (175 - lum) / 55); // tepi halus
+            }
+            ctx.putImageData(data, 0, 0);
+          }
+          resolve(c.toDataURL('image/png'));
+        };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+  const initials = (name) => esc((name || 'B').split(/\s+/).map((x) => x[0]).join('').slice(0, 2).toUpperCase());
 
   function toCSV(rows) {
     return rows.map((r) => r.map((c) => {
@@ -367,6 +416,8 @@
     $('#pageTitle').textContent = pages[key].title;
     $$('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.page === key));
     $('#brandName').textContent = state.settings.name || 'Bisnis Saya';
+    $('#brandLogo').innerHTML = state.settings.logo ? `<img src="${state.settings.logo}" alt="">` : initials(state.settings.name);
+    $('#brandLogo').classList.toggle('has-img', !!state.settings.logo);
     document.title = pages[key].title + ' · ' + (state.settings.name || 'Manajemen Bisnis');
     $('#content').innerHTML = '';
     pages[key].render($('#content'));
@@ -886,7 +937,8 @@
     openModal((isSale ? 'Faktur ' : 'Pembelian ') + inv.no, `
       <div class="print-area">
         <div style="display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap">
-          <div><strong style="font-size:18px">${esc(s.name)}</strong><br><span class="muted">${esc(s.address)}${s.phone ? '<br>' + esc(s.phone) : ''}</span></div>
+          <div style="display:flex;gap:12px;align-items:center">${s.logo ? `<img src="${s.logo}" alt="" class="inv-logo">` : ''}
+            <div><strong style="font-size:18px">${esc(s.name)}</strong><br><span class="muted">${esc(s.address)}${s.phone ? '<br>' + esc(s.phone) : ''}</span></div></div>
           <div style="text-align:right"><strong>${isSale ? 'FAKTUR PENJUALAN' : 'BUKTI PEMBELIAN'}</strong><br>${esc(inv.no)}<br>${fmtDate(inv.date)}</div>
         </div>
         <p>${isSale ? 'Kepada' : 'Pemasok'}: <strong>${esc(inv.party) || 'Umum'}</strong></p>
@@ -1457,7 +1509,7 @@
     const ctx = { nama: esc(o.party), bisnis: esc(s.name), tanggal: longDate(o.date) };
     return `<div class="letter">
       <div class="letter-head">
-        <div class="letter-logo">${esc((s.name || 'B').split(/\s+/).map((x) => x[0]).join('').slice(0, 2).toUpperCase())}</div>
+        ${s.logo ? `<img src="${s.logo}" alt="" class="letter-logo-img">` : `<div class="letter-logo">${initials(s.name)}</div>`}
         <div><div class="letter-biz">${esc(s.name)}</div>
           <div>${esc(s.address)}${s.phone ? (s.address ? ' · ' : '') + 'Telp/WA ' + esc(s.phone) : ''}</div></div>
       </div>
@@ -1489,7 +1541,7 @@
         Atas perhatian dan kerja samanya, kami ucapkan terima kasih.</p>
       <div class="letter-sign">
         <div>Hormat kami,<br>${esc(s.name)}</div>
-        <div class="letter-sign-space"></div>
+        <div class="letter-sign-space">${s.signImage ? `<img src="${s.signImage}" alt="">` : ''}</div>
         <div><strong><u>${esc(s.signName) || '&nbsp;'.repeat(40)}</u></strong><br>${esc(s.signTitle || '')}</div>
       </div>
     </div>`;
@@ -1770,6 +1822,36 @@
   // =========================================================
   // PENGATURAN
   // =========================================================
+  function imageField(key, label, value, hint, withWhiteOption) {
+    return `<div class="image-field" data-key="${key}">
+      <label>${label}</label>
+      <div class="image-row">
+        <div class="image-box ${key === 'signImage' ? 'wide' : ''}">${value ? `<img src="${value}" alt="">` : '<span class="muted">belum ada</span>'}</div>
+        <div class="image-actions">
+          <label class="btn btn-sm" style="margin:0;color:var(--text)">${value ? 'Ganti' : 'Unggah'} gambar<input type="file" accept="image/*" id="file-${key}" hidden></label>
+          ${value ? `<button type="button" class="btn btn-sm" id="rm-${key}">Hapus</button>` : ''}
+          ${withWhiteOption ? `<label style="display:flex;gap:6px;align-items:center;margin:0;font-size:12px"><input type="checkbox" id="rmWhite-${key}" checked style="width:auto">Hapus latar putih</label>` : ''}
+        </div>
+      </div>
+      <div class="muted" style="font-size:12px;margin-top:4px">${hint}</div>
+    </div>`;
+  }
+
+  function bindImageField(root, key, maxW, maxH, removeWhite) {
+    const input = $('#file-' + key, root);
+    input.onchange = async () => {
+      try {
+        const rw = typeof removeWhite === 'function' ? removeWhite() : removeWhite;
+        const old = state.settings[key];
+        state.settings[key] = await loadImage(input.files[0], maxW, maxH, rw);
+        if (!save()) { state.settings[key] = old; return; }
+        render(); toast('Gambar disimpan');
+      } catch (err) { toast(err.message, 'error'); }
+    };
+    const rm = $('#rm-' + key, root);
+    if (rm) rm.onclick = () => { state.settings[key] = ''; save(); render(); toast('Gambar dihapus'); };
+  }
+
   function renderSettings(el) {
     const s = state.settings;
     el.innerHTML = `
@@ -1782,6 +1864,7 @@
             <div class="full"><label>Telepon Bisnis</label><input name="phone" value="${esc(s.phone)}"></div>
             <div class="full form-actions"><button class="btn btn-primary">Simpan Profil</button></div>
           </form>
+          ${imageField('logo', 'Logo Bisnis', s.logo, 'Dipakai di sidebar, faktur, dan kop surat tagihan. PNG/JPG; latar transparan paling bagus. Gambar otomatis diperkecil.')}
         </div>
         <div class="card">
           <h3>📱 Pengingat WhatsApp</h3>
@@ -1801,7 +1884,8 @@
             <div><label>Batas waktu bayar (hari)</label><input name="letterDays" type="number" min="1" value="${num(s.letterDays) || 7}"></div>
             <div><label>Nama penanda tangan</label><input name="signName" value="${esc(s.signName)}"></div>
             <div><label>Jabatan</label><input name="signTitle" value="${esc(s.signTitle)}" placeholder="mis. Pemilik"></div>
-            <div class="full muted" style="font-size:12px">Kop surat memakai nama, alamat, dan telepon dari Profil Bisnis. Info rekening diambil dari pengaturan WhatsApp. Nomor surat otomatis: 001/ST/bulan romawi/tahun.</div>
+            <div class="full">${imageField('signImage', 'Tanda Tangan / Cap (opsional)', s.signImage, 'Foto tanda tangan di kertas putih; latar putih otomatis dihapus. Jika kosong, surat ditandatangani manual setelah dicetak.', true)}</div>
+            <div class="full muted" style="font-size:12px">Kop surat memakai logo, nama, alamat, dan telepon dari Profil Bisnis. Info rekening diambil dari pengaturan WhatsApp. Nomor surat otomatis: 001/ST/bulan romawi/tahun.</div>
             <div class="full form-actions"><button class="btn btn-primary">Simpan</button></div>
           </form>
         </div>
@@ -1844,6 +1928,8 @@
         </div>
       </div>`;
 
+    bindImageField(el, 'logo', 512, 512, false);
+    bindImageField(el, 'signImage', 600, 240, () => $('#rmWhite-signImage', el).checked);
     $('#profile').onsubmit = (e) => {
       e.preventDefault();
       const fd = Object.fromEntries(new FormData(e.target));

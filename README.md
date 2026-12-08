@@ -19,7 +19,7 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 | **Pengingat WhatsApp** | Ingatkan pelanggan per faktur atau massal (satu pesan per pelanggan berisi semua tagihannya), buku kontak WhatsApp, riwayat pengingat, ringkasan jatuh tempo harian ke WhatsApp pemilik, template pesan & info rekening bisa diatur |
 | **Utang** | Kewajiban ke pemasok/kreditur: sisa, jatuh tempo, umur utang, bayar bertahap, utang lain (pinjaman bank, saldo awal) |
 | **Laporan** | Laba rugi (pendapatan, HPP, laba kotor, beban, laba bersih), ringkasan arus kas, posisi keuangan (kas, piutang, persediaan, utang, ekuitas), barang terlaris |
-| **Pengaturan** | Profil bisnis, kategori keuangan, backup/restore JSON, data contoh, reset |
+| **Pengaturan** | Profil bisnis & logo, tanda tangan/cap untuk surat, kategori keuangan, backup/restore JSON, data contoh, reset |
 
 ## Cara Pakai
 
@@ -40,6 +40,7 @@ Kode yang bisa dipakai di template: `{nama}`, `{bisnis}`, `{rincian}`, `{total_s
 - Banyak pelanggan: **Piutang → 🖨 Surat Tagihan**; setiap pelanggan dicetak di halaman terpisah.
 - Untuk PDF, pilih tujuan cetak **Simpan sebagai PDF** di jendela cetak browser.
 - Isi kota, nama penanda tangan, jabatan, dan batas waktu default di **Pengaturan → Surat Tagihan**.
+- Unggah **logo** (Pengaturan → Profil Bisnis) agar tampil di kop surat, faktur, dan sidebar; unggah **foto tanda tangan/cap** (Pengaturan → Surat Tagihan) agar surat bisa langsung dikirim sebagai PDF. Latar putih foto tanda tangan dihapus otomatis dan gambar diperkecil agar hemat penyimpanan.
 
 ## Cara Kerja Batas Kredit
 
