@@ -9,6 +9,13 @@
   const STORAGE_KEY = 'manajemen-bisnis-v1';
   const CAT_PURCHASE = 'Pembelian Barang';
   const CAT_SALE = 'Penjualan';
+  // Kategori sistem untuk piutang/utang di luar faktur (tidak masuk laba rugi)
+  const DEBT_CAT = {
+    receivable: { open: 'Pinjaman Diberikan', pay: 'Penerimaan Piutang' },
+    payable: { open: 'Pinjaman Diterima', pay: 'Pembayaran Utang' },
+  };
+  const NON_PL = new Set([CAT_SALE, CAT_PURCHASE, 'Modal Masuk', 'Prive / Tarik Modal',
+    DEBT_CAT.receivable.open, DEBT_CAT.receivable.pay, DEBT_CAT.payable.open, DEBT_CAT.payable.pay]);
 
   const DEFAULT_STATE = {
     settings: {
@@ -23,18 +30,29 @@
     sales: [],
     purchases: [],
     transactions: [],
-    counters: { sale: 0, purchase: 0 },
+    debts: [],
+    counters: { sale: 0, purchase: 0, receivable: 0, payable: 0 },
   };
 
   // ---------- State ----------
-  let state = load();
-
   function load() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) return Object.assign(structuredClone(DEFAULT_STATE), JSON.parse(raw));
+      if (raw) return migrate(JSON.parse(raw));
     } catch (e) { console.error('Gagal memuat data', e); }
     return structuredClone(DEFAULT_STATE);
+  }
+  /** Melengkapi data versi lama: faktur tanpa riwayat pembayaran dianggap lunas. */
+  function migrate(data) {
+    const s = Object.assign(structuredClone(DEFAULT_STATE), data);
+    s.counters = Object.assign({}, DEFAULT_STATE.counters, s.counters);
+    s.debts = s.debts || [];
+    ['sales', 'purchases'].forEach((k) => s[k].forEach((inv) => {
+      if (Array.isArray(inv.payments)) return;
+      const tx = s.transactions.find((t) => t.ref === inv.id);
+      inv.payments = [{ id: uid(), date: inv.date, amount: inv.total, method: inv.method, note: '', txId: tx ? tx.id : '' }];
+    }));
+    return s;
   }
   function save() { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
 
@@ -50,8 +68,15 @@
   const fmtDate = (d) => d ? new Date(d + 'T00:00:00').toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' }) : '-';
   const monthName = (k) => new Date(k + '-01T00:00:00').toLocaleDateString('id-ID', { month: 'short', year: '2-digit' });
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const METHOD_OPTIONS = '<option>Tunai</option><option>Transfer</option><option>QRIS</option><option>Kartu</option>';
   const product = (id) => state.products.find((p) => p.id === id);
   const pad = (n, l = 4) => String(n).padStart(l, '0');
+  const round2 = (n) => Math.round(n * 100) / 100;
+  const isoDate = (x) => x.getFullYear() + '-' + pad(x.getMonth() + 1, 2) + '-' + pad(x.getDate(), 2);
+  const addDays = (d, n) => { const x = new Date(d + 'T00:00:00'); x.setDate(x.getDate() + n); return isoDate(x); };
+  const daysBetween = (a, b) => Math.round((new Date(b + 'T00:00:00') - new Date(a + 'T00:00:00')) / 86400000);
+
+  let state = load();
 
   function toast(msg, type) {
     const t = $('#toast');
@@ -110,6 +135,45 @@
     return state.products.filter((p) => p.stock <= p.minStock);
   }
 
+  // ---------- Piutang & utang ----------
+  // Dokumen = faktur penjualan (piutang), faktur pembelian (utang), atau catatan manual (state.debts).
+  // src: 'sale' | 'purchase' | 'debt'
+  const paidOf = (d) => round2((d.payments || []).reduce((a, p) => a + p.amount, 0));
+  const remainingOf = (d) => Math.max(0, round2(d.total - paidOf(d)));
+  const kindOfSrc = (src, d) => (src === 'sale' ? 'receivable' : src === 'purchase' ? 'payable' : d.kind);
+
+  function statusOf(d) {
+    if (remainingOf(d) <= 0) return ['Lunas', 'badge-green'];
+    if (d.dueDate && d.dueDate < today()) return ['Jatuh Tempo', 'badge-red'];
+    if (paidOf(d) > 0) return ['Sebagian', 'badge-yellow'];
+    return ['Belum Bayar', 'badge-blue'];
+  }
+
+  function docsOf(kind) {
+    const inv = (kind === 'receivable' ? state.sales : state.purchases).map((d) => ({ src: kind === 'receivable' ? 'sale' : 'purchase', d }));
+    const man = state.debts.filter((x) => x.kind === kind).map((d) => ({ src: 'debt', d }));
+    return inv.concat(man);
+  }
+  const openDocs = (kind) => docsOf(kind).filter((x) => remainingOf(x.d) > 0);
+  const outstanding = (kind) => round2(openDocs(kind).reduce((a, x) => a + remainingOf(x.d), 0));
+
+  /** Mencatat pembayaran atas dokumen + transaksi kas terkait. */
+  function recordPayment(src, d, { date, amount, method, note }) {
+    const kind = kindOfSrc(src, d);
+    const category = src === 'sale' ? CAT_SALE : src === 'purchase' ? CAT_PURCHASE : DEBT_CAT[kind].pay;
+    const text = note || ((kind === 'receivable' ? 'Pembayaran piutang ' : 'Pembayaran utang ') + d.no + (d.party ? ' — ' + d.party : ''));
+    const tx = addTransaction({ date, type: kind === 'receivable' ? 'income' : 'expense', category, amount, method, note: text, ref: d.id });
+    d.payments = d.payments || [];
+    d.payments.push({ id: uid(), date, amount, method: method || '', note: text, txId: tx.id });
+  }
+
+  function deletePayment(d, payId) {
+    const p = d.payments.find((x) => x.id === payId);
+    if (!p) return;
+    d.payments = d.payments.filter((x) => x.id !== payId);
+    state.transactions = state.transactions.filter((t) => t.id !== p.txId);
+  }
+
   /** Ringkasan laba rugi untuk rentang tanggal (inklusif). */
   function profitLoss(from, to) {
     const inRange = (d) => (!from || d >= from) && (!to || d <= to);
@@ -120,10 +184,10 @@
     const otherIncome = {};
     const expenses = {};
     txs.forEach((t) => {
-      if (t.type === 'income' && t.category !== CAT_SALE && t.category !== 'Modal Masuk') {
+      if (t.type === 'income' && !NON_PL.has(t.category)) {
         otherIncome[t.category] = (otherIncome[t.category] || 0) + t.amount;
       }
-      if (t.type === 'expense' && t.category !== CAT_PURCHASE && t.category !== 'Prive / Tarik Modal') {
+      if (t.type === 'expense' && !NON_PL.has(t.category)) {
         expenses[t.category] = (expenses[t.category] || 0) + t.amount;
       }
     });
@@ -143,6 +207,8 @@
     penjualan: { title: 'Penjualan', render: renderSales },
     pembelian: { title: 'Pembelian', render: renderPurchases },
     keuangan: { title: 'Kas & Keuangan', render: renderFinance },
+    piutang: { title: 'Piutang (Tagihan ke Pelanggan)', render: (el) => renderDebts(el, 'receivable') },
+    utang: { title: 'Utang (Kewajiban ke Pemasok)', render: (el) => renderDebts(el, 'payable') },
     laporan: { title: 'Laporan', render: renderReports },
     pengaturan: { title: 'Pengaturan', render: renderSettings },
   };
@@ -161,6 +227,9 @@
     $('#content').innerHTML = '';
     pages[key].render($('#content'));
     $('#sidebar').classList.remove('open');
+    const lateCount = (kind) => openDocs(kind).filter((x) => x.d.dueDate && x.d.dueDate < today()).length || '';
+    $('#cntRec').textContent = lateCount('receivable');
+    $('#cntPay').textContent = lateCount('payable');
   }
 
   // =========================================================
@@ -188,6 +257,13 @@
     });
     const maxFlow = Math.max(1, ...flows.map((f) => Math.max(f.inc, f.exp)));
 
+    const dueInfo = (kind) => {
+      const late = openDocs(kind).filter((x) => x.d.dueDate && x.d.dueDate < today());
+      return late.length ? `<span class="text-red">${late.length} jatuh tempo (${rupiah(late.reduce((a, x) => a + remainingOf(x.d), 0))})</span>` : 'Tidak ada yang terlambat';
+    };
+    const upcoming = openDocs('receivable').map((x) => Object.assign({ kind: 'receivable' }, x))
+      .concat(openDocs('payable').map((x) => Object.assign({ kind: 'payable' }, x)))
+      .filter((x) => x.d.dueDate).sort((a, b) => a.d.dueDate.localeCompare(b.d.dueDate)).slice(0, 6);
     const recent = [...state.transactions].sort((a, b) => (b.date + b.id).localeCompare(a.date + a.id)).slice(0, 6);
 
     el.innerHTML = `
@@ -196,6 +272,8 @@
         <div class="card"><div class="stat-label">Penjualan Bulan Ini</div><div class="stat-value">${rupiah(pl.revenue)}</div><div class="stat-sub">${pl.salesCount} transaksi</div></div>
         <div class="card"><div class="stat-label">Laba Bersih Bulan Ini</div><div class="stat-value ${pl.net < 0 ? 'text-red' : 'text-green'}">${rupiah(pl.net)}</div><div class="stat-sub">Laba kotor ${rupiah(pl.gross)}</div></div>
         <div class="card"><div class="stat-label">Nilai Persediaan</div><div class="stat-value">${rupiah(inventoryValue())}</div><div class="stat-sub">${state.products.length} jenis barang</div></div>
+        <div class="card"><div class="stat-label">Piutang (belum diterima)</div><div class="stat-value">${rupiah(outstanding('receivable'))}</div><div class="stat-sub">${dueInfo('receivable')}</div></div>
+        <div class="card"><div class="stat-label">Utang (belum dibayar)</div><div class="stat-value">${rupiah(outstanding('payable'))}</div><div class="stat-sub">${dueInfo('payable')}</div></div>
       </div>
 
       <div class="grid grid-2 mt">
@@ -229,6 +307,17 @@
             </table>
           </div>
         </div>
+      </div>
+
+      <div class="card mt">
+        <div class="toolbar"><h3 style="margin:0">📅 Jatuh Tempo Terdekat</h3><span class="spacer"></span><a class="btn btn-sm" href="#piutang">Piutang</a><a class="btn btn-sm" href="#utang">Utang</a></div>
+        ${upcoming.length ? `<div class="table-wrap"><table>
+          <thead><tr><th>Jatuh Tempo</th><th>Jenis</th><th>No.</th><th>Pihak</th><th class="num">Sisa</th><th>Status</th></tr></thead>
+          <tbody>${upcoming.map((x) => `<tr><td>${fmtDate(x.d.dueDate)}</td>
+            <td><span class="badge ${x.kind === 'receivable' ? 'badge-green' : 'badge-yellow'}">${x.kind === 'receivable' ? 'Piutang' : 'Utang'}</span></td>
+            <td>${esc(x.d.no)}</td><td>${esc(x.d.party)}</td><td class="num">${rupiah(remainingOf(x.d))}</td>
+            <td><span class="badge ${statusOf(x.d)[1]}">${statusOf(x.d)[0]}</span></td></tr>`).join('')}</tbody></table></div>`
+          : '<div class="empty">Tidak ada tagihan berjalan.</div>'}
       </div>
 
       <div class="card mt">
@@ -423,7 +512,7 @@
         <button class="btn btn-primary" id="addBtn">+ ${isSale ? 'Penjualan Baru' : 'Pembelian Baru'}</button>
       </div>
       <div class="table-wrap"><table>
-        <thead><tr><th>No. Faktur</th><th>Tanggal</th><th>${isSale ? 'Pelanggan' : 'Pemasok'}</th><th class="num">Item</th><th class="num">Total</th>${isSale ? '<th class="num">Laba Kotor</th>' : ''}<th>Pembayaran</th><th></th></tr></thead>
+        <thead><tr><th>No. Faktur</th><th>Tanggal</th><th>${isSale ? 'Pelanggan' : 'Pemasok'}</th><th class="num">Item</th><th class="num">Total</th>${isSale ? '<th class="num">Laba Kotor</th>' : ''}<th class="num">Sisa Tagihan</th><th>Status</th><th></th></tr></thead>
         <tbody id="rows"></tbody>
       </table></div>`;
     const filtered = () => {
@@ -440,9 +529,10 @@
         return `<tr><td><strong>${esc(s.no)}</strong></td><td>${fmtDate(s.date)}</td><td>${esc(s.party) || '<span class="muted">Umum</span>'}</td>
           <td class="num">${s.items.length}</td><td class="num">${rupiah(s.total)}</td>
           ${isSale ? `<td class="num ${profit < 0 ? 'text-red' : 'text-green'}">${rupiah(profit)}</td>` : ''}
-          <td><span class="badge badge-blue">${esc(s.method)}</span></td>
+          <td class="num">${remainingOf(s) > 0 ? rupiah(remainingOf(s)) : '<span class="muted">-</span>'}</td>
+          <td><span class="badge ${statusOf(s)[1]}">${statusOf(s)[0]}</span>${s.dueDate && remainingOf(s) > 0 ? `<div class="muted" style="font-size:11px">tempo ${fmtDate(s.dueDate)}</div>` : ''}</td>
           <td class="actions"><button class="btn btn-sm" data-view="${s.id}">Lihat</button><button class="btn btn-sm" data-del="${s.id}">Hapus</button></td></tr>`;
-      }).join('') : `<tr><td colspan="8" class="empty">Belum ada data ${isSale ? 'penjualan' : 'pembelian'}.</td></tr>`;
+      }).join('') : `<tr><td colspan="9" class="empty">Belum ada data ${isSale ? 'penjualan' : 'pembelian'}.</td></tr>`;
     };
     draw();
     ['q', 'from', 'to'].forEach((id) => $('#' + id).addEventListener('input', draw));
@@ -451,8 +541,9 @@
       invoiceForm(kind);
     };
     $('#exportBtn').onclick = () => {
-      const rows = [['No', 'Tanggal', isSale ? 'Pelanggan' : 'Pemasok', 'Barang', 'Qty', 'Harga', 'Subtotal', 'Diskon Faktur', 'Total Faktur', 'Pembayaran']];
-      filtered().forEach((s) => s.items.forEach((i, idx) => rows.push([s.no, s.date, s.party, i.name, i.qty, i.price, i.qty * i.price, idx === 0 ? s.discount : '', idx === 0 ? s.total : '', s.method])));
+      const rows = [['No', 'Tanggal', isSale ? 'Pelanggan' : 'Pemasok', 'Barang', 'Qty', 'Harga', 'Subtotal', 'Diskon Faktur', 'Total Faktur', 'Dibayar', 'Sisa', 'Jatuh Tempo', 'Status']];
+      filtered().forEach((s) => s.items.forEach((i, idx) => rows.push([s.no, s.date, s.party, i.name, i.qty, i.price, i.qty * i.price,
+        idx === 0 ? s.discount : '', idx === 0 ? s.total : '', idx === 0 ? paidOf(s) : '', idx === 0 ? remainingOf(s) : '', idx === 0 ? (s.dueDate || '') : '', idx === 0 ? statusOf(s)[0] : ''])));
       downloadFile(isSale ? 'penjualan.csv' : 'pembelian.csv', toCSV(rows), 'text/csv');
     };
     $('#rows').onclick = (e) => {
@@ -481,12 +572,16 @@
         <button type="button" class="btn btn-sm mt" id="addItem">+ Tambah baris</button>
         <div class="form-grid mt">
           <div><label>Diskon (Rp)</label><input name="discount" type="number" min="0" step="any" value="0"></div>
-          <div><label>Metode Pembayaran</label><select name="method"><option>Tunai</option><option>Transfer</option><option>QRIS</option><option>Kartu</option></select></div>
+          <div><label>Status Pembayaran</label><select name="payType"><option value="cash">Lunas (bayar penuh)</option><option value="credit">Tempo / Kredit</option></select></div>
+          <div class="credit" hidden><label>Uang Muka / DP (Rp)</label><input name="dp" type="number" min="0" step="any" value="0"></div>
+          <div class="credit" hidden><label>Jatuh Tempo</label><input name="dueDate" type="date" value="${addDays(today(), 30)}"></div>
+          <div class="pay-method"><label>Metode Pembayaran</label><select name="method">${METHOD_OPTIONS}</select></div>
           <div class="full"><label>Catatan</label><input name="note"></div>
         </div>
         <div class="totals">
           <div><span>Subtotal</span><span id="sub">Rp 0</span></div>
           <div class="grand"><span>Total</span><span id="grand">Rp 0</span></div>
+          <div class="credit" hidden><span>Sisa ${isSale ? 'piutang' : 'utang'}</span><span id="rest" class="text-red">Rp 0</span></div>
         </div>
         <div class="form-actions"><button type="button" class="btn" data-close>Batal</button><button class="btn btn-primary">Simpan ${isSale ? 'Penjualan' : 'Pembelian'}</button></div>
       </form>`, (root) => {
@@ -509,8 +604,18 @@
         });
         const disc = num($('[name=discount]', root).value);
         $('#sub', root).textContent = rupiah(sub);
-        $('#grand', root).textContent = rupiah(Math.max(0, sub - disc));
+        const total = Math.max(0, sub - disc);
+        $('#grand', root).textContent = rupiah(total);
+        $('#rest', root).textContent = rupiah(Math.max(0, total - num($('[name=dp]', root).value)));
       };
+      const togglePay = () => {
+        const credit = $('[name=payType]', root).value === 'credit';
+        $$('.credit', root).forEach((x) => (x.hidden = !credit));
+        $('.pay-method', root).hidden = credit && num($('[name=dp]', root).value) <= 0;
+        recalc();
+      };
+      $('[name=payType]', root).addEventListener('change', togglePay);
+      $('[name=dp]', root).addEventListener('input', togglePay);
       addRow();
       $('#addItem', root).onclick = () => { addRow(); recalc(); };
       tbody.addEventListener('change', (e) => {
@@ -559,6 +664,10 @@
         const sub = items.reduce((a, i) => a + i.qty * i.price, 0);
         const discount = Math.min(num(fd.discount), sub);
         const total = sub - discount;
+        const credit = fd.payType === 'credit';
+        const paidNow = credit ? Math.min(num(fd.dp), total) : total;
+        if (credit && !fd.party.trim()) return toast(`Isi nama ${isSale ? 'pelanggan' : 'pemasok'} untuk transaksi tempo.`, 'error');
+        if (credit && !fd.dueDate) return toast('Isi tanggal jatuh tempo.', 'error');
         const counterKey = isSale ? 'sale' : 'purchase';
         state.counters[counterKey] = (state.counters[counterKey] || 0) + 1;
         const ym = fd.date.slice(0, 7).replace('-', '');
@@ -582,17 +691,15 @@
           return item;
         });
 
-        const inv = { id, no, date: fd.date, party: fd.party.trim(), items: finalItems, subtotal: sub, discount, total, method: fd.method, note: fd.note };
+        const inv = {
+          id, no, date: fd.date, party: fd.party.trim(), items: finalItems, subtotal: sub, discount, total,
+          method: credit ? 'Tempo' : fd.method, dueDate: credit && paidNow < total ? fd.dueDate : '', note: fd.note, payments: [],
+        };
         (isSale ? state.sales : state.purchases).push(inv);
-        addTransaction({
-          date: fd.date,
-          type: isSale ? 'income' : 'expense',
-          category: isSale ? CAT_SALE : CAT_PURCHASE,
-          amount: total,
-          note: (isSale ? 'Penjualan ' : 'Pembelian ') + no + (fd.party ? ' — ' + fd.party : ''),
-          ref: id,
-          method: fd.method,
-        });
+        if (paidNow > 0) {
+          const label = paidNow < total ? 'Uang muka ' : (isSale ? 'Penjualan ' : 'Pembelian ');
+          recordPayment(kind, inv, { date: fd.date, amount: paidNow, method: fd.method, note: label + no + (inv.party ? ' — ' + inv.party : '') });
+        }
         save(); closeModal(); render();
         toast((isSale ? 'Penjualan ' : 'Pembelian ') + no + ' tersimpan');
         if (isSale) viewInvoice(kind, inv);
@@ -618,13 +725,72 @@
           <div><span>Subtotal</span><span>${rupiah(inv.subtotal)}</span></div>
           ${inv.discount ? `<div><span>Diskon</span><span>− ${rupiah(inv.discount)}</span></div>` : ''}
           <div class="grand"><span>Total</span><span>${rupiah(inv.total)}</span></div>
-          <div><span>Pembayaran</span><span>${esc(inv.method)}</span></div>
+          <div><span>Sudah dibayar</span><span>${rupiah(paidOf(inv))}</span></div>
+          ${remainingOf(inv) > 0 ? `<div><strong>Sisa tagihan</strong><strong class="text-red">${rupiah(remainingOf(inv))}</strong></div>` : '<div><span>Status</span><span class="badge badge-green">LUNAS</span></div>'}
+          ${inv.dueDate && remainingOf(inv) > 0 ? `<div><span>Jatuh tempo</span><span>${fmtDate(inv.dueDate)}</span></div>` : ''}
         </div>
         ${inv.note ? `<p class="muted">Catatan: ${esc(inv.note)}</p>` : ''}
         ${isSale ? '<p style="text-align:center" class="muted">Terima kasih atas pembelian Anda!</p>' : ''}
       </div>
+      ${paymentSection(inv)}
       <div class="form-actions no-print"><button class="btn" data-close>Tutup</button><button class="btn btn-primary" id="printBtn">🖨 Cetak</button></div>`,
-    (root) => { $('#printBtn', root).onclick = () => window.print(); });
+    (root) => {
+      $('#printBtn', root).onclick = () => window.print();
+      bindPaymentSection(root, kind, inv, () => viewInvoice(kind, inv));
+    });
+  }
+
+  /** Riwayat pembayaran + tombol bayar, dipakai di detail faktur & catatan piutang/utang. */
+  function paymentSection(d) {
+    const rem = remainingOf(d);
+    return `<div class="card mt no-print" style="background:#f9fafb">
+      <div class="toolbar"><h3 style="margin:0">Riwayat Pembayaran</h3><span class="spacer"></span>
+        ${rem > 0 ? `<label style="margin:0">Jatuh tempo</label><input type="date" id="dueEdit" value="${esc(d.dueDate || '')}">
+        <button class="btn btn-primary btn-sm" id="payBtn">+ Catat Pembayaran</button>` : ''}
+      </div>
+      ${d.payments.length ? `<div class="table-wrap"><table>
+        <thead><tr><th>Tanggal</th><th>Metode</th><th>Keterangan</th><th class="num">Jumlah</th><th></th></tr></thead>
+        <tbody>${d.payments.map((p) => `<tr><td>${fmtDate(p.date)}</td><td>${esc(p.method) || '-'}</td><td>${esc(p.note)}</td>
+          <td class="num">${rupiah(p.amount)}</td><td class="actions"><button class="btn btn-sm" data-delpay="${p.id}">Hapus</button></td></tr>`).join('')}</tbody>
+      </table></div>` : '<div class="empty">Belum ada pembayaran.</div>'}
+    </div>`;
+  }
+
+  function bindPaymentSection(root, src, d, refresh) {
+    const payBtn = $('#payBtn', root);
+    if (payBtn) payBtn.onclick = () => payForm(src, d, refresh);
+    const due = $('#dueEdit', root);
+    if (due) due.onchange = () => { d.dueDate = due.value; save(); toast('Jatuh tempo diperbarui'); };
+    $$('[data-delpay]', root).forEach((b) => (b.onclick = () => {
+      if (!confirm('Hapus pembayaran ini? Transaksi kas terkait juga dihapus.')) return;
+      deletePayment(d, b.dataset.delpay);
+      save(); render(); refresh(); toast('Pembayaran dihapus');
+    }));
+  }
+
+  function payForm(src, d, after) {
+    const kind = kindOfSrc(src, d);
+    const rem = remainingOf(d);
+    openModal(`${kind === 'receivable' ? 'Terima Pembayaran Piutang' : 'Bayar Utang'} — ${d.no}`, `
+      <form id="pf" class="form-grid">
+        <div class="full muted">${kind === 'receivable' ? 'Dari' : 'Kepada'}: <strong>${esc(d.party)}</strong> · Total ${rupiah(d.total)} · Sisa <strong class="text-red">${rupiah(rem)}</strong></div>
+        <div><label>Tanggal</label><input name="date" type="date" value="${today()}" required></div>
+        <div><label>Metode</label><select name="method">${METHOD_OPTIONS}</select></div>
+        <div class="full"><label>Jumlah (Rp)</label><input name="amount" type="number" min="1" step="any" max="${rem}" value="${rem}" required></div>
+        <div class="full"><label>Keterangan</label><input name="note" placeholder="opsional"></div>
+        <div class="full form-actions"><button type="button" class="btn" data-close>Batal</button><button class="btn btn-primary">Simpan Pembayaran</button></div>
+      </form>`, (root) => {
+      $('#pf', root).onsubmit = (e) => {
+        e.preventDefault();
+        const fd = Object.fromEntries(new FormData(e.target));
+        const amount = round2(num(fd.amount));
+        if (amount <= 0 || amount > rem + 0.001) return toast('Jumlah melebihi sisa tagihan.', 'error');
+        recordPayment(src, d, { date: fd.date, amount, method: fd.method, note: fd.note.trim() });
+        save(); render();
+        toast(remainingOf(d) <= 0 ? d.no + ' LUNAS' : 'Pembayaran tercatat');
+        if (after) after(); else closeModal();
+      };
+    });
   }
 
   function deleteInvoice(kind, inv) {
@@ -744,6 +910,181 @@
   }
 
   // =========================================================
+  // PIUTANG & UTANG
+  // =========================================================
+  function renderDebts(el, kind) {
+    const isRec = kind === 'receivable';
+    const partyLabel = isRec ? 'Pelanggan' : 'Pemasok / Kreditur';
+    const t = today();
+    const open = openDocs(kind);
+    const sum = (arr) => arr.reduce((a, x) => a + remainingOf(x.d), 0);
+    const overdue = open.filter((x) => x.d.dueDate && x.d.dueDate < t);
+    const soon = open.filter((x) => x.d.dueDate && x.d.dueDate >= t && daysBetween(t, x.d.dueDate) <= 7);
+
+    // umur piutang/utang (aging)
+    const buckets = [['Belum jatuh tempo', 0], ['Terlambat 1–30 hari', 0], ['Terlambat 31–60 hari', 0], ['Terlambat > 60 hari', 0]];
+    open.forEach((x) => {
+      const late = x.d.dueDate ? daysBetween(x.d.dueDate, t) : 0;
+      const i = late <= 0 ? 0 : late <= 30 ? 1 : late <= 60 ? 2 : 3;
+      buckets[i][1] += remainingOf(x.d);
+    });
+    const total = sum(open);
+
+    // rekap per pihak
+    const byParty = {};
+    open.forEach((x) => {
+      const k = x.d.party || '(tanpa nama)';
+      const r = byParty[k] || (byParty[k] = { n: 0, rem: 0, late: 0 });
+      r.n++; r.rem += remainingOf(x.d);
+      if (x.d.dueDate && x.d.dueDate < t) r.late += remainingOf(x.d);
+    });
+    const parties = Object.entries(byParty).sort((a, b) => b[1].rem - a[1].rem);
+
+    el.innerHTML = `
+      <div class="grid grid-4">
+        <div class="card"><div class="stat-label">Total ${isRec ? 'Piutang' : 'Utang'} Belum Lunas</div><div class="stat-value">${rupiah(total)}</div><div class="stat-sub">${open.length} dokumen</div></div>
+        <div class="card"><div class="stat-label">Sudah Jatuh Tempo</div><div class="stat-value ${overdue.length ? 'text-red' : ''}">${rupiah(sum(overdue))}</div><div class="stat-sub">${overdue.length} dokumen terlambat</div></div>
+        <div class="card"><div class="stat-label">Jatuh Tempo ≤ 7 Hari</div><div class="stat-value">${rupiah(sum(soon))}</div><div class="stat-sub">${soon.length} dokumen</div></div>
+        <div class="card"><div class="stat-label">${isRec ? 'Pelanggan' : 'Pemasok'} Berhutang</div><div class="stat-value">${parties.length}</div><div class="stat-sub">${isRec ? 'yang belum melunasi' : 'yang belum dilunasi'}</div></div>
+      </div>
+
+      <div class="grid grid-2 mt">
+        <div class="card"><h3>Umur ${isRec ? 'Piutang' : 'Utang'}</h3>
+          ${buckets.map(([lbl, v], i) => `<div class="report-row"><span>${lbl}</span><span class="${i > 0 && v > 0 ? 'text-red' : ''}">${rupiah(v)}</span></div>
+            <div style="height:6px;background:#f3f4f6;border-radius:3px;margin:-2px 0 6px"><div style="height:100%;width:${total ? (v / total) * 100 : 0}%;background:${i === 0 ? 'var(--primary)' : 'var(--danger)'};border-radius:3px;opacity:${1 - i * 0.15}"></div></div>`).join('')}
+        </div>
+        <div class="card"><h3>Rekap per ${isRec ? 'Pelanggan' : 'Pemasok'}</h3>
+          <div class="table-wrap"><table>
+            <thead><tr><th>${partyLabel}</th><th class="num">Dok.</th><th class="num">Sisa</th><th class="num">Terlambat</th></tr></thead>
+            <tbody>${parties.length ? parties.slice(0, 8).map(([k, r]) => `<tr><td>${esc(k)}</td><td class="num">${r.n}</td><td class="num">${rupiah(r.rem)}</td><td class="num ${r.late ? 'text-red' : 'muted'}">${r.late ? rupiah(r.late) : '-'}</td></tr>`).join('')
+              : `<tr><td colspan="4" class="empty">Tidak ada ${isRec ? 'piutang' : 'utang'} berjalan 👍</td></tr>`}</tbody>
+          </table></div>
+        </div>
+      </div>
+
+      <div class="toolbar mt">
+        <input type="search" id="q" placeholder="Cari no. / ${isRec ? 'pelanggan' : 'pemasok'}...">
+        <select id="sf"><option value="open">Belum lunas</option><option value="late">Jatuh tempo</option><option value="paid">Lunas</option><option value="">Semua</option></select>
+        <select id="srcf"><option value="">Semua sumber</option><option value="inv">Dari ${isRec ? 'penjualan' : 'pembelian'}</option><option value="debt">Catatan manual</option></select>
+        <span class="spacer"></span>
+        <button class="btn" id="exportBtn">⬇ Export CSV</button>
+        <button class="btn btn-primary" id="addBtn">+ ${isRec ? 'Piutang' : 'Utang'} Lain</button>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>No.</th><th>Tanggal</th><th>${partyLabel}</th><th>Keterangan</th><th>Jatuh Tempo</th><th class="num">Total</th><th class="num">Dibayar</th><th class="num">Sisa</th><th>Status</th><th></th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table></div>`;
+
+    const filtered = () => {
+      const q = $('#q').value.toLowerCase(), sf = $('#sf').value, srcf = $('#srcf').value;
+      return docsOf(kind).filter(({ src, d }) => {
+        const rem = remainingOf(d);
+        return (!q || d.no.toLowerCase().includes(q) || (d.party || '').toLowerCase().includes(q)) &&
+          (!srcf || (srcf === 'debt' ? src === 'debt' : src !== 'debt')) &&
+          (!sf || (sf === 'open' ? rem > 0 : sf === 'paid' ? rem <= 0 : rem > 0 && d.dueDate && d.dueDate < t));
+      }).sort((a, b) => ((a.d.dueDate || '9999') + a.d.no).localeCompare((b.d.dueDate || '9999') + b.d.no));
+    };
+    const draw = () => {
+      const list = filtered();
+      $('#rows').innerHTML = list.length ? list.map(({ src, d }) => {
+        const [st, cls] = statusOf(d);
+        const rem = remainingOf(d);
+        const late = rem > 0 && d.dueDate ? daysBetween(d.dueDate, t) : 0;
+        const desc = src === 'debt' ? d.description : `${d.items.length} barang`;
+        return `<tr>
+          <td><strong>${esc(d.no)}</strong></td><td>${fmtDate(d.date)}</td><td>${esc(d.party)}</td><td>${esc(desc)}</td>
+          <td>${d.dueDate ? fmtDate(d.dueDate) : '-'}${late > 0 ? `<div class="text-red" style="font-size:11px">terlambat ${late} hari</div>` : rem > 0 && d.dueDate && late > -8 ? `<div class="muted" style="font-size:11px">${-late === 0 ? 'hari ini' : -late + ' hari lagi'}</div>` : ''}</td>
+          <td class="num">${rupiah(d.total)}</td><td class="num">${rupiah(paidOf(d))}</td><td class="num"><strong>${rem > 0 ? rupiah(rem) : '-'}</strong></td>
+          <td><span class="badge ${cls}">${st}</span></td>
+          <td class="actions">${rem > 0 ? `<button class="btn btn-sm btn-primary" data-pay="${d.id}">${isRec ? 'Terima' : 'Bayar'}</button>` : ''}<button class="btn btn-sm" data-view="${d.id}">Detail</button></td>
+        </tr>`;
+      }).join('') : `<tr><td colspan="10" class="empty">Tidak ada data.</td></tr>`;
+    };
+    draw();
+    ['q', 'sf', 'srcf'].forEach((id) => $('#' + id).addEventListener('input', draw));
+    $('#addBtn').onclick = () => debtForm(kind);
+    $('#exportBtn').onclick = () => {
+      const rows = [['No', 'Tanggal', partyLabel, 'Keterangan', 'Jatuh Tempo', 'Total', 'Dibayar', 'Sisa', 'Status']];
+      filtered().forEach(({ src, d }) => rows.push([d.no, d.date, d.party, src === 'debt' ? d.description : d.items.map((i) => i.name).join('; '), d.dueDate || '', d.total, paidOf(d), remainingOf(d), statusOf(d)[0]]));
+      downloadFile(isRec ? 'piutang.csv' : 'utang.csv', toCSV(rows), 'text/csv');
+    };
+    $('#rows').onclick = (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      const x = docsOf(kind).find((o) => o.d.id === (b.dataset.pay || b.dataset.view));
+      if (!x) return;
+      if (b.dataset.pay) payForm(x.src, x.d);
+      else if (x.src === 'debt') viewDebt(x.d);
+      else viewInvoice(x.src, x.d);
+    };
+  }
+
+  function debtForm(kind, d) {
+    const isRec = kind === 'receivable';
+    const isNew = !d;
+    d = d || { date: today(), party: '', description: '', total: '', dueDate: addDays(today(), 30) };
+    openModal((isNew ? 'Catat ' : 'Edit ') + (isRec ? 'Piutang Lain' : 'Utang Lain'), `
+      <form id="f" class="form-grid">
+        <div class="full muted">${isRec ? 'Untuk piutang di luar faktur penjualan: uang yang dipinjamkan, kasbon karyawan, atau saldo piutang lama sebelum memakai aplikasi.'
+          : 'Untuk utang di luar faktur pembelian: pinjaman bank/koperasi, pinjaman pribadi, atau saldo utang lama sebelum memakai aplikasi.'}</div>
+        <div><label>Tanggal</label><input name="date" type="date" value="${d.date}" required ${isNew ? '' : 'disabled'}></div>
+        <div><label>Jatuh Tempo</label><input name="dueDate" type="date" value="${esc(d.dueDate)}"></div>
+        <div class="full"><label>${isRec ? 'Nama Peminjam / Pelanggan' : 'Nama Kreditur / Pemasok'}</label><input name="party" value="${esc(d.party)}" required></div>
+        <div class="full"><label>Keterangan</label><input name="description" value="${esc(d.description)}" placeholder="${isRec ? 'mis. Kasbon karyawan' : 'mis. Pinjaman modal Bank'}"></div>
+        <div class="full"><label>Jumlah (Rp)</label><input name="total" type="number" min="1" step="any" value="${d.total}" required ${isNew ? '' : 'disabled'}></div>
+        ${isNew ? `<div class="full"><label style="display:flex;gap:8px;align-items:center;color:var(--text)"><input type="checkbox" name="cash" checked style="width:auto">
+          ${isRec ? 'Uang dikeluarkan dari kas sekarang (meminjamkan uang)' : 'Uang diterima ke kas sekarang (pinjaman masuk)'}</label>
+          <div class="muted" style="font-size:12px;margin-top:4px">Hilangkan centang jika ini saldo awal / ${isRec ? 'piutang' : 'utang'} lama yang tidak memengaruhi kas hari ini.</div></div>` : ''}
+        <div class="full form-actions"><button type="button" class="btn" data-close>Batal</button><button class="btn btn-primary">Simpan</button></div>
+      </form>`, (root) => {
+      $('#f', root).onsubmit = (e) => {
+        e.preventDefault();
+        const fd = Object.fromEntries(new FormData(e.target));
+        if (!isNew) {
+          Object.assign(d, { party: fd.party.trim(), description: fd.description.trim(), dueDate: fd.dueDate });
+          save(); render(); viewDebt(d); toast('Catatan diperbarui');
+          return;
+        }
+        state.counters[kind] = (state.counters[kind] || 0) + 1;
+        const nd = {
+          id: uid(), kind, no: (isRec ? 'PIU-' : 'UTG-') + pad(state.counters[kind]), date: fd.date, party: fd.party.trim(),
+          description: fd.description.trim(), total: round2(num(fd.total)), dueDate: fd.dueDate, payments: [], cash: !!fd.cash,
+        };
+        state.debts.push(nd);
+        if (nd.cash) {
+          addTransaction({ date: nd.date, type: isRec ? 'expense' : 'income', category: DEBT_CAT[kind].open, amount: nd.total,
+            note: (isRec ? 'Piutang ' : 'Utang ') + nd.no + ' — ' + nd.party + (nd.description ? ' (' + nd.description + ')' : ''), ref: nd.id });
+        }
+        save(); closeModal(); render(); toast((isRec ? 'Piutang ' : 'Utang ') + nd.no + ' tersimpan');
+      };
+    });
+  }
+
+  function viewDebt(d) {
+    const isRec = d.kind === 'receivable';
+    openModal((isRec ? 'Piutang ' : 'Utang ') + d.no, `
+      <div class="report-row"><span>${isRec ? 'Peminjam / Pelanggan' : 'Kreditur / Pemasok'}</span><strong>${esc(d.party)}</strong></div>
+      <div class="report-row"><span>Keterangan</span><span>${esc(d.description) || '-'}</span></div>
+      <div class="report-row"><span>Tanggal</span><span>${fmtDate(d.date)}</span></div>
+      <div class="report-row"><span>Sumber</span><span>${d.cash ? (isRec ? 'Uang keluar dari kas' : 'Uang masuk ke kas') : 'Saldo awal (tanpa kas)'}</span></div>
+      <div class="report-row"><span>Total</span><span>${rupiah(d.total)}</span></div>
+      <div class="report-row"><span>Sudah dibayar</span><span>${rupiah(paidOf(d))}</span></div>
+      <div class="report-row total"><span>Sisa</span><span>${remainingOf(d) > 0 ? rupiah(remainingOf(d)) : 'LUNAS'}</span></div>
+      ${paymentSection(d)}
+      <div class="form-actions"><button class="btn" id="delDebt">Hapus</button><button class="btn" id="editDebt">Edit</button><button class="btn btn-primary" data-close>Tutup</button></div>`,
+    (root) => {
+      bindPaymentSection(root, 'debt', d, () => viewDebt(d));
+      $('#editDebt', root).onclick = () => debtForm(d.kind, d);
+      $('#delDebt', root).onclick = () => {
+        if (!confirm(`Hapus ${d.no}? Semua pembayaran dan transaksi kas terkait ikut dihapus.`)) return;
+        state.debts = state.debts.filter((x) => x.id !== d.id);
+        state.transactions = state.transactions.filter((tx) => tx.ref !== d.id);
+        save(); closeModal(); render(); toast(d.no + ' dihapus');
+      };
+    });
+  }
+
+  // =========================================================
   // LAPORAN
   // =========================================================
   function renderReports(el) {
@@ -796,7 +1137,7 @@
           ${Object.entries(pl.expenses).map(([k, v]) => row(esc(k), -v, 'indent')).join('')}
           ${row('Total Beban Operasional', -pl.totalExp)}
           ${row('<strong>LABA BERSIH</strong>', pl.net, 'total')}
-          <p class="muted" style="font-size:12px">Pembelian barang dicatat sebagai persediaan (HPP dihitung saat barang terjual). Modal masuk & prive tidak termasuk laba rugi.</p>
+          <p class="muted" style="font-size:12px">Pembelian barang dicatat sebagai persediaan (HPP dihitung saat barang terjual). Penjualan tempo diakui saat faktur dibuat, meskipun belum dibayar. Modal, prive, dan pinjaman tidak termasuk laba rugi.</p>
         </div>
 
         <div class="card">
@@ -804,10 +1145,13 @@
           ${row('Total Kas Masuk', pl.cashIn)}
           ${row('Total Kas Keluar', -pl.cashOut)}
           ${row('<strong>Arus Kas Bersih</strong>', pl.cashIn - pl.cashOut, 'total')}
-          <h3 class="mt">Posisi Saat Ini</h3>
+          <h3 class="mt">Posisi Keuangan Saat Ini</h3>
           ${row('Saldo Kas', balance())}
+          ${row('Piutang', outstanding('receivable'))}
           ${row('Nilai Persediaan Barang', inventoryValue())}
-          ${row('<strong>Total Aset Lancar</strong>', balance() + inventoryValue(), 'total')}
+          ${row('<strong>Total Aset</strong>', balance() + outstanding('receivable') + inventoryValue(), 'total')}
+          ${row('Utang', -outstanding('payable'))}
+          ${row('<strong>Kekayaan Bersih (Ekuitas)</strong>', balance() + outstanding('receivable') + inventoryValue() - outstanding('payable'), 'total')}
         </div>
 
         <div class="card" style="grid-column:1/-1">
@@ -942,35 +1286,39 @@
 
     addTransaction({ date: dateAt(5, 1), type: 'income', category: 'Modal Masuk', amount: 25000000, note: 'Modal awal usaha' });
 
-    const buy = (date, party, lines) => {
-      state.counters.purchase++;
-      const no = 'PO-' + date.slice(0, 7).replace('-', '') + '-' + pad(state.counters.purchase);
+    const makeInvoice = (src, date, party, its, opts) => {
+      const isSale = src === 'sale';
+      state.counters[src]++;
+      const no = (isSale ? 'INV-' : 'PO-') + date.slice(0, 7).replace('-', '') + '-' + pad(state.counters[src]);
+      const total = its.reduce((x, i) => x + i.qty * i.price, 0);
+      const inv = { id: uid(), no, date, party, items: its, subtotal: total, discount: 0, total,
+        method: opts.credit ? 'Tempo' : (isSale ? 'Tunai' : 'Transfer'), dueDate: opts.credit ? addDays(date, opts.days) : '', note: '', payments: [] };
+      (isSale ? state.sales : state.purchases).push(inv);
+      const paidNow = opts.credit ? Math.round(total * (opts.dp || 0)) : total;
+      if (paidNow > 0) recordPayment(src, inv, { date, amount: paidNow, method: inv.method === 'Tempo' ? 'Transfer' : inv.method,
+        note: (paidNow < total ? 'Uang muka ' : (isSale ? 'Penjualan ' : 'Pembelian ')) + no + (party ? ' — ' + party : '') });
+      return inv;
+    };
+    const buy = (date, party, lines, opts) => {
       const its = lines.map(([idx, qty]) => {
         const p = state.products[idx];
-        const price = p.buyPrice;
         p.stock += qty;
-        addMovement(p.id, 'in', qty, date, no, 'Pembelian dari ' + party);
-        return { productId: p.id, name: p.name, unit: p.unit, qty, price };
+        addMovement(p.id, 'in', qty, date, '', 'Pembelian dari ' + party);
+        return { productId: p.id, name: p.name, unit: p.unit, qty, price: p.buyPrice };
       });
-      const total = its.reduce((a, i) => a + i.qty * i.price, 0);
-      const id = uid();
-      state.purchases.push({ id, no, date, party, items: its, subtotal: total, discount: 0, total, method: 'Transfer', note: '' });
-      addTransaction({ date, type: 'expense', category: CAT_PURCHASE, amount: total, note: 'Pembelian ' + no + ' — ' + party, ref: id });
+      const inv = makeInvoice('purchase', date, party, its, opts || {});
+      state.movements.filter((m) => m.date === date && !m.ref).forEach((m) => (m.ref = inv.no));
     };
-    const sell = (date, party, lines) => {
-      state.counters.sale++;
-      const no = 'INV-' + date.slice(0, 7).replace('-', '') + '-' + pad(state.counters.sale);
+    const sell = (date, party, lines, opts) => {
       const its = lines.filter(([idx, qty]) => state.products[idx].stock >= qty).map(([idx, qty]) => {
         const p = state.products[idx];
         p.stock -= qty;
-        addMovement(p.id, 'out', qty, date, no, 'Penjualan' + (party ? ' ke ' + party : ''));
+        addMovement(p.id, 'out', qty, date, '', 'Penjualan' + (party ? ' ke ' + party : ''));
         return { productId: p.id, name: p.name, unit: p.unit, qty, price: p.sellPrice, cost: p.buyPrice };
       });
-      if (!its.length) { state.counters.sale--; return; }
-      const total = its.reduce((a, i) => a + i.qty * i.price, 0);
-      const id = uid();
-      state.sales.push({ id, no, date, party, items: its, subtotal: total, discount: 0, total, method: 'Tunai', note: '' });
-      addTransaction({ date, type: 'income', category: CAT_SALE, amount: total, note: 'Penjualan ' + no + (party ? ' — ' + party : ''), ref: id });
+      if (!its.length) return;
+      const inv = makeInvoice('sale', date, party, its, opts || {});
+      state.movements.filter((m) => m.date === date && !m.ref).forEach((m) => (m.ref = inv.no));
     };
 
     // generator acak sederhana yang deterministik
@@ -980,17 +1328,47 @@
     const customers = ['', '', 'Bu Siti', 'Pak Budi', 'Warung Maju', 'Bu Ani', 'Warung Berkah'];
     for (let mo = 5; mo >= 0; mo--) {
       const restock = target.map((t, idx) => [idx, t - state.products[idx].stock]).filter(([, q]) => q > 0);
-      if (restock.length) buy(dateAt(mo, 1), 'CV Grosir Jaya', restock);
+      if (restock.length) buy(dateAt(mo, 1), 'CV Grosir Jaya', restock, mo <= 2 ? { credit: true, days: 30, dp: 0.5 } : {});
       for (let day = 2; day <= 28; day++) {
         if (mo === 0 && day > d.getDate()) break;
         const a = rnd(5), b = 5 + rnd(3) === 5 ? 6 : 7;
-        sell(dateAt(mo, day), customers[rnd(customers.length)], [[a, 2 + rnd(4)], [(a + 2) % 5, 2 + rnd(3)], [5, 15 + rnd(20)], [b, 1 + rnd(3)]]);
+        const cust = customers[rnd(customers.length)];
+        const credit = cust.startsWith('Warung');
+        sell(dateAt(mo, day), cust, [[a, 2 + rnd(4)], [(a + 2) % 5, 2 + rnd(3)], [5, 15 + rnd(20)], [b, 1 + rnd(3)]], credit ? { credit: true, days: 14 } : {});
       }
       addTransaction({ date: dateAt(mo, 5), type: 'expense', category: 'Sewa', amount: 1000000, note: 'Sewa ruko' });
       addTransaction({ date: dateAt(mo, 8), type: 'expense', category: 'Listrik & Air', amount: 275000, note: 'Tagihan listrik & air' });
       if (mo > 0 || d.getDate() >= 25) addTransaction({ date: dateAt(mo, 25), type: 'expense', category: 'Gaji Karyawan', amount: 1500000, note: 'Gaji 1 karyawan' });
       if (mo % 2 === 0) addTransaction({ date: dateAt(mo, 15), type: 'expense', category: 'Transportasi', amount: 150000, note: 'Ongkos kirim barang' });
     }
+
+    // Pelunasan tempo yang sudah lewat (sebagian pelanggan sengaja dibiarkan terlambat)
+    const t = today();
+    state.sales.filter((x) => x.dueDate).forEach((x, i) => {
+      const payDate = addDays(x.dueDate, -1 - (i % 4));
+      if (payDate <= t && i % 7 !== 3) recordPayment('sale', x, { date: payDate, amount: remainingOf(x), method: 'Transfer' });
+    });
+    state.purchases.filter((x) => x.dueDate).forEach((x) => {
+      const payDate = addDays(x.dueDate, -3);
+      if (payDate <= t) recordPayment('purchase', x, { date: payDate, amount: remainingOf(x), method: 'Transfer' });
+    });
+
+    // Catatan utang/piutang di luar faktur
+    const addDebt = (kind, date, party, description, total, dueDate, cash) => {
+      state.counters[kind]++;
+      const dd = { id: uid(), kind, no: (kind === 'receivable' ? 'PIU-' : 'UTG-') + pad(state.counters[kind]), date, party, description, total, dueDate, payments: [], cash };
+      state.debts.push(dd);
+      if (cash) addTransaction({ date, type: kind === 'receivable' ? 'expense' : 'income', category: DEBT_CAT[kind].open, amount: total,
+        note: (kind === 'receivable' ? 'Piutang ' : 'Utang ') + dd.no + ' — ' + party + ' (' + description + ')', ref: dd.id });
+      return dd;
+    };
+    const loan = addDebt('payable', dateAt(5, 3), 'Bank BPR Sejahtera', 'Pinjaman modal usaha, cicilan 12 bulan', 12000000, addDays(dateAt(5, 3), 365), true);
+    for (let mo = 4; mo >= 0; mo--) {
+      const pd = dateAt(mo, 3);
+      if (pd <= t) recordPayment('debt', loan, { date: pd, amount: 1000000, method: 'Transfer', note: 'Cicilan pinjaman bank' });
+    }
+    addDebt('receivable', dateAt(5, 1), 'Pak Rahmat', 'Saldo piutang lama (sebelum pakai aplikasi)', 750000, dateAt(4, 15), false);
+    addDebt('receivable', dateAt(1, 20), 'Dodi (karyawan)', 'Kasbon karyawan', 500000, addDays(dateAt(1, 20), 45), true);
     save();
   }
 
@@ -1000,7 +1378,7 @@
   });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#modal').hidden) closeModal(); });
   $('#menuBtn').onclick = () => $('#sidebar').classList.toggle('open');
-  window.addEventListener('hashchange', render);
+  window.addEventListener('hashchange', () => { closeModal(); render(); });
   $('#todayLabel').textContent = new Date().toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 
   render();

@@ -15,6 +15,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 
 body {
   margin: 0;
@@ -45,6 +46,8 @@ nav { padding: 10px 8px; display: flex; flex-direction: column; }
 nav a { color: var(--sidebar-text); text-decoration: none; padding: 9px 12px; border-radius: 8px; margin: 1px 0; }
 nav a:hover { background: #1f2937; }
 nav a.active { background: var(--primary); color: #fff; }
+.nav-count { float: right; background: var(--danger); color: #fff; border-radius: 999px; font-size: 11px; padding: 1px 7px; }
+.nav-count:empty { display: none; }
 .nav-group { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: #6b7280; padding: 14px 12px 4px; }
 
 /* Main */

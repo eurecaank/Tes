@@ -10,10 +10,12 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 | **Dashboard** | Saldo kas, penjualan & laba bulan ini, nilai persediaan, grafik arus kas 6 bulan, peringatan stok menipis |
 | **Data Barang** | Tambah/edit/hapus barang (SKU, kategori, satuan, harga beli/jual, margin, stok minimum), filter, export CSV |
 | **Mutasi Stok** | Riwayat stok masuk/keluar, penyesuaian & stok opname |
-| **Penjualan** | Faktur dengan banyak item, diskon, metode bayar; stok berkurang & kas bertambah otomatis; cetak faktur |
-| **Pembelian** | Pembelian dari pemasok; stok bertambah, kas berkurang, harga modal dihitung rata-rata tertimbang |
+| **Penjualan** | Faktur dengan banyak item, diskon, metode bayar, **lunas atau tempo (dengan DP & jatuh tempo)**; stok & kas otomatis; cetak faktur |
+| **Pembelian** | Pembelian dari pemasok, lunas atau tempo; stok bertambah, harga modal dihitung rata-rata tertimbang |
 | **Kas & Keuangan** | Catat pemasukan/pengeluaran lain (gaji, sewa, listrik, dll.), filter per kategori/tanggal, export CSV |
-| **Laporan** | Laba rugi (pendapatan, HPP, laba kotor, beban, laba bersih), ringkasan arus kas, posisi aset, barang terlaris |
+| **Piutang** | Tagihan ke pelanggan: sisa, jatuh tempo, umur piutang, rekap per pelanggan, terima pembayaran bertahap, piutang lain (kasbon, pinjaman, saldo awal) |
+| **Utang** | Kewajiban ke pemasok/kreditur: sisa, jatuh tempo, umur utang, bayar bertahap, utang lain (pinjaman bank, saldo awal) |
+| **Laporan** | Laba rugi (pendapatan, HPP, laba kotor, beban, laba bersih), ringkasan arus kas, posisi keuangan (kas, piutang, persediaan, utang, ekuitas), barang terlaris |
 | **Pengaturan** | Profil bisnis, kategori keuangan, backup/restore JSON, data contoh, reset |
 
 ## Cara Pakai
@@ -28,7 +30,10 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 - Pembelian barang masuk ke persediaan; biayanya baru diakui sebagai **HPP** saat barang terjual.
 - Harga beli barang diperbarui dengan metode **rata-rata tertimbang** setiap pembelian.
 - "Modal Masuk" dan "Prive / Tarik Modal" memengaruhi kas tetapi tidak termasuk laba rugi.
-- Menghapus faktur akan mengembalikan stok dan transaksi kas terkait.
+- Menghapus faktur akan mengembalikan stok dan menghapus semua transaksi kas/pembayaran terkait.
+- Penjualan/pembelian **tempo** diakui di laba rugi saat faktur dibuat; kas hanya bertambah/berkurang sebesar uang yang benar-benar dibayar (DP dan cicilan).
+- Pinjaman (utang/piutang lain) memengaruhi kas tetapi tidak termasuk laba rugi.
+- Data dari versi sebelumnya otomatis dianggap lunas.
 
 ## Struktur
 
