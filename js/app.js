@@ -35,6 +35,9 @@
       address: '',
       phone: '',
       ownerWa: '',
+      defaultCreditLimit: 0, // 0 = tanpa batas
+      creditMode: 'block', // 'block' = tolak, 'warn' = peringatan + konfirmasi
+      blockOverdue: false, // tolak tempo baru jika pelanggan punya tagihan terlambat
       payInfo: '',
       waTemplate: DEFAULT_WA_TEMPLATE,
       incomeCategories: [CAT_SALE, 'Pendapatan Lain', 'Modal Masuk'],
@@ -201,7 +204,58 @@
     const k = contactKey(name);
     if (!k) return;
     const p = normPhone(phone);
-    if (p) state.contacts[k] = { name: name.trim(), phone: p };
+    if (p) state.contacts[k] = Object.assign(state.contacts[k] || {}, { name: name.trim(), phone: p });
+  }
+
+  // ---------- Batas kredit ----------
+  // contact.creditLimit: kosong = ikut batas default, 0 = tidak boleh tempo, > 0 = batas dalam Rupiah.
+  function customLimitOf(name) {
+    const c = state.contacts[contactKey(name)];
+    return c && c.creditLimit !== undefined && c.creditLimit !== null && c.creditLimit !== '' ? Number(c.creditLimit) : null;
+  }
+  function setCreditLimit(name, value) {
+    const k = contactKey(name);
+    if (!k) return;
+    const c = state.contacts[k] || (state.contacts[k] = { name: name.trim(), phone: '' });
+    if (value === '' || value === null || value === undefined) delete c.creditLimit;
+    else c.creditLimit = Math.max(0, num(value));
+    if (!c.phone && c.creditLimit === undefined) delete state.contacts[k];
+  }
+  /** Batas efektif; null berarti tanpa batas. */
+  function creditLimitOf(name) {
+    const own = customLimitOf(name);
+    if (own !== null) return own;
+    const def = num(state.settings.defaultCreditLimit);
+    return def > 0 ? def : null;
+  }
+  const partyDocs = (name) => openDocs('receivable').filter((x) => contactKey(x.d.party) === contactKey(name)).map((x) => x.d);
+  const creditUsed = (name) => round2(partyDocs(name).reduce((a, d) => a + remainingOf(d), 0));
+
+  /** Cek apakah pelanggan boleh menambah piutang sebesar `add`. */
+  function creditCheck(name, add) {
+    const limit = creditLimitOf(name);
+    const used = creditUsed(name);
+    const overdue = partyDocs(name).filter((d) => d.dueDate && d.dueDate < today());
+    const problems = [];
+    if (add <= 0) return { limit, used, avail: limit === null ? null : Math.max(0, limit - used), overdue, problems };
+    if (limit !== null && used + add > limit + 0.001) {
+      problems.push(limit === 0 ? `${name} tidak diizinkan membeli secara tempo.`
+        : `Melebihi batas kredit ${name}: batas ${rupiah(limit)}, terpakai ${rupiah(used)}, sisa ${rupiah(Math.max(0, limit - used))}, transaksi ini ${rupiah(add)}.`);
+    }
+    if (state.settings.blockOverdue && overdue.length) {
+      problems.push(`${name} masih punya ${overdue.length} tagihan terlambat (${rupiah(overdue.reduce((a, d) => a + remainingOf(d), 0))}).`);
+    }
+    return { limit, used, avail: limit === null ? null : Math.max(0, limit - used), overdue, problems };
+  }
+
+  /** Batang pemakaian limit kecil untuk tabel. */
+  function limitBar(used, limit) {
+    if (limit === null) return '<span class="muted">tanpa batas</span>';
+    if (limit === 0) return '<span class="badge badge-red">tidak boleh tempo</span>';
+    const pct = Math.min(100, (used / limit) * 100);
+    const color = used > limit ? 'var(--danger)' : pct >= 80 ? 'var(--warning)' : 'var(--success)';
+    return `<div style="min-width:120px"><div style="height:6px;background:#f3f4f6;border-radius:3px"><div style="height:100%;width:${pct}%;background:${color};border-radius:3px"></div></div>
+      <div style="font-size:11px;margin-top:2px" class="${used > limit ? 'text-red' : 'muted'}">${used > limit ? 'lewat ' + rupiah(used - limit) : Math.round(pct) + '% dari ' + rupiah(limit)}</div></div>`;
   }
   /** 0812-3456 / +62 812 / 812... -> 62812... */
   function normPhone(v) {
@@ -652,6 +706,7 @@
           <div class="credit" hidden><label>Uang Muka / DP (Rp)</label><input name="dp" type="number" min="0" step="any" value="0"></div>
           <div class="credit" hidden><label>Jatuh Tempo</label><input name="dueDate" type="date" value="${addDays(today(), 30)}"></div>
           ${isSale ? '<div class="credit" hidden><label>No. WhatsApp Pelanggan (untuk pengingat)</label><input name="phone" type="tel" placeholder="08xx..."></div>' : ''}
+          ${isSale ? '<div class="full credit" hidden id="creditInfo"></div>' : ''}
           <div class="pay-method"><label>Metode Pembayaran</label><select name="method">${METHOD_OPTIONS}</select></div>
           <div class="full"><label>Catatan</label><input name="note"></div>
         </div>
@@ -683,7 +738,22 @@
         $('#sub', root).textContent = rupiah(sub);
         const total = Math.max(0, sub - disc);
         $('#grand', root).textContent = rupiah(total);
-        $('#rest', root).textContent = rupiah(Math.max(0, total - num($('[name=dp]', root).value)));
+        const rest = Math.max(0, total - num($('[name=dp]', root).value));
+        $('#rest', root).textContent = rupiah(rest);
+        const info = $('#creditInfo', root);
+        if (info) {
+          const party = $('[name=party]', root).value.trim();
+          if (!party) info.innerHTML = '<div class="muted" style="font-size:13px">Isi nama pelanggan untuk melihat batas kreditnya.</div>';
+          else {
+            const c = creditCheck(party, rest);
+            const bad = c.problems.length > 0;
+            info.innerHTML = `<div class="credit-box ${bad ? 'bad' : ''}">
+              <div><strong>Batas kredit ${esc(party)}:</strong> ${c.limit === null ? 'tanpa batas' : rupiah(c.limit)}${customLimitOf(party) === null && c.limit !== null ? ' <span class="muted">(default)</span>' : ''}
+              · terpakai ${rupiah(c.used)}${c.avail !== null ? ' · sisa <strong>' + rupiah(c.avail) + '</strong>' : ''}</div>
+              ${bad ? c.problems.map((x) => `<div>⚠️ ${esc(x)}</div>`).join('') + `<div style="font-size:12px">${state.settings.creditMode === 'block' ? 'Transaksi tempo akan ditolak. Kurangi jumlah, tambah DP, atau naikkan batas kredit di menu Piutang → Pelanggan & Limit.' : 'Anda akan diminta konfirmasi saat menyimpan.'}</div>` : ''}
+            </div>`;
+          }
+        }
       };
       const togglePay = () => {
         const credit = $('[name=payType]', root).value === 'credit';
@@ -694,6 +764,7 @@
       $('[name=payType]', root).addEventListener('change', togglePay);
       const phoneInput = $('[name=phone]', root);
       if (phoneInput) $('[name=party]', root).addEventListener('change', (e) => { if (!phoneInput.value) phoneInput.value = phoneOf(e.target.value); });
+      $('[name=party]', root).addEventListener('input', recalc);
       $('[name=dp]', root).addEventListener('input', togglePay);
       addRow();
       $('#addItem', root).onclick = () => { addRow(); recalc(); };
@@ -747,6 +818,13 @@
         const paidNow = credit ? Math.min(num(fd.dp), total) : total;
         if (credit && !fd.party.trim()) return toast(`Isi nama ${isSale ? 'pelanggan' : 'pemasok'} untuk transaksi tempo.`, 'error');
         if (credit && !fd.dueDate) return toast('Isi tanggal jatuh tempo.', 'error');
+        if (isSale && credit && paidNow < total) {
+          const c = creditCheck(fd.party.trim(), total - paidNow);
+          if (c.problems.length) {
+            if (state.settings.creditMode === 'block') return toast(c.problems[0] + ' Transaksi tempo ditolak.', 'error');
+            if (!confirm(c.problems.join('\n') + '\n\nTetap simpan transaksi tempo ini?')) return;
+          }
+        }
         if (fd.phone) setPhone(fd.party, fd.phone);
         const counterKey = isSale ? 'sale' : 'purchase';
         state.counters[counterKey] = (state.counters[counterKey] || 0) + 1;
@@ -1033,16 +1111,16 @@
         <div class="card"><div class="stat-label">${isRec ? 'Pelanggan' : 'Pemasok'} Berhutang</div><div class="stat-value">${parties.length}</div><div class="stat-sub">${isRec ? 'yang belum melunasi' : 'yang belum dilunasi'}</div></div>
       </div>
 
-      <div class="grid grid-2 mt">
+      <div class="grid ${isRec ? 'grid-aging' : 'grid-2'} mt">
         <div class="card"><h3>Umur ${isRec ? 'Piutang' : 'Utang'}</h3>
           ${buckets.map(([lbl, v], i) => `<div class="report-row"><span>${lbl}</span><span class="${i > 0 && v > 0 ? 'text-red' : ''}">${rupiah(v)}</span></div>
             <div style="height:6px;background:#f3f4f6;border-radius:3px;margin:-2px 0 6px"><div style="height:100%;width:${total ? (v / total) * 100 : 0}%;background:${i === 0 ? 'var(--primary)' : 'var(--danger)'};border-radius:3px;opacity:${1 - i * 0.15}"></div></div>`).join('')}
         </div>
         <div class="card"><h3>Rekap per ${isRec ? 'Pelanggan' : 'Pemasok'}</h3>
           <div class="table-wrap"><table>
-            <thead><tr><th>${partyLabel}</th><th class="num">Dok.</th><th class="num">Sisa</th><th class="num">Terlambat</th></tr></thead>
-            <tbody>${parties.length ? parties.slice(0, 8).map(([k, r]) => `<tr><td>${esc(k)}</td><td class="num">${r.n}</td><td class="num">${rupiah(r.rem)}</td><td class="num ${r.late ? 'text-red' : 'muted'}">${r.late ? rupiah(r.late) : '-'}</td></tr>`).join('')
-              : `<tr><td colspan="4" class="empty">Tidak ada ${isRec ? 'piutang' : 'utang'} berjalan 👍</td></tr>`}</tbody>
+            <thead><tr><th>${partyLabel}</th><th class="num">Dok.</th><th class="num">Sisa</th><th class="num">Terlambat</th>${isRec ? '<th>Batas Kredit</th>' : ''}</tr></thead>
+            <tbody>${parties.length ? parties.slice(0, 8).map(([k, r]) => `<tr><td>${esc(k)}</td><td class="num">${r.n}</td><td class="num">${rupiah(r.rem)}</td><td class="num ${r.late ? 'text-red' : 'muted'}">${r.late ? rupiah(r.late) : '-'}</td>${isRec ? `<td>${limitBar(r.rem, creditLimitOf(k))}</td>` : ''}</tr>`).join('')
+              : `<tr><td colspan="5" class="empty">Tidak ada ${isRec ? 'piutang' : 'utang'} berjalan 👍</td></tr>`}</tbody>
           </table></div>
         </div>
       </div>
@@ -1052,7 +1130,7 @@
         <select id="sf"><option value="open">Belum lunas</option><option value="late">Jatuh tempo</option><option value="paid">Lunas</option><option value="">Semua</option></select>
         <select id="srcf"><option value="">Semua sumber</option><option value="inv">Dari ${isRec ? 'penjualan' : 'pembelian'}</option><option value="debt">Catatan manual</option></select>
         <span class="spacer"></span>
-        ${isRec ? '<button class="btn" id="contactsBtn">📇 Kontak</button><button class="btn btn-wa" id="bulkWaBtn">📱 Kirim Pengingat WA</button>' : ''}
+        ${isRec ? '<button class="btn" id="contactsBtn">👥 Pelanggan &amp; Limit</button><button class="btn btn-wa" id="bulkWaBtn">📱 Kirim Pengingat WA</button>' : ''}
         <button class="btn" id="exportBtn">⬇ Export CSV</button>
         <button class="btn btn-primary" id="addBtn">+ ${isRec ? 'Piutang' : 'Utang'} Lain</button>
       </div>
@@ -1200,39 +1278,49 @@
   function contactsModal() {
     const names = new Set(Object.values(state.contacts).map((c) => c.name));
     openDocs('receivable').forEach(({ d }) => d.party && names.add(d.party));
+    state.sales.forEach((x) => x.party && names.add(x.party));
     const rows = [...names].sort((a, b) => a.localeCompare(b));
-    openModal('Kontak WhatsApp Pelanggan', `
-      <p class="muted" style="margin-top:0">Nomor dipakai untuk pengingat jatuh tempo. Format bebas: 0812..., +62812..., atau 812...</p>
+    const def = num(state.settings.defaultCreditLimit);
+    openModal('Pelanggan, WhatsApp & Batas Kredit', `
+      <p class="muted" style="margin-top:0">Batas kredit = maksimal total piutang yang boleh berjalan untuk pelanggan tersebut.
+        Kosongkan untuk memakai batas default (${def > 0 ? rupiah(def) : 'tanpa batas'}), isi <strong>0</strong> jika pelanggan tidak boleh membeli tempo.
+        Batas default dan kebijakannya diatur di <a href="#pengaturan">Pengaturan</a>.</p>
       <form id="cf">
         <div class="table-wrap"><table>
-          <thead><tr><th>Nama</th><th>No. WhatsApp</th><th class="num">Sisa Piutang</th></tr></thead>
+          <thead><tr><th>Nama</th><th>No. WhatsApp</th><th>Batas Kredit (Rp)</th><th class="num">Piutang Berjalan</th><th>Pemakaian</th></tr></thead>
           <tbody>${rows.length ? rows.map((n) => {
-            const rem = openDocs('receivable').filter((x) => contactKey(x.d.party) === contactKey(n)).reduce((a, x) => a + remainingOf(x.d), 0);
-            return `<tr><td>${esc(n)}</td><td><input type="tel" data-name="${esc(n)}" value="${esc(phoneOf(n))}" placeholder="belum diisi"></td><td class="num">${rem ? rupiah(rem) : '<span class="muted">-</span>'}</td></tr>`;
-          }).join('') : '<tr><td colspan="3" class="empty">Belum ada pelanggan.</td></tr>'}</tbody>
+            const own = customLimitOf(n);
+            return `<tr data-name="${esc(n)}"><td>${esc(n)}</td>
+              <td><input type="tel" class="cphone" value="${esc(phoneOf(n))}" placeholder="belum diisi" style="width:150px"></td>
+              <td><input type="number" min="0" step="any" class="climit" value="${own === null ? '' : own}" placeholder="${def > 0 ? 'default ' + fmtNum(def) : 'tanpa batas'}" style="width:150px"></td>
+              <td class="num">${creditUsed(n) ? rupiah(creditUsed(n)) : '<span class="muted">-</span>'}</td>
+              <td>${limitBar(creditUsed(n), creditLimitOf(n))}</td></tr>`;
+          }).join('') : '<tr><td colspan="5" class="empty">Belum ada pelanggan.</td></tr>'}</tbody>
         </table></div>
-        <div class="form-grid mt">
-          <div><label>Tambah nama</label><input id="newName"></div>
+        <div class="form-grid mt" style="grid-template-columns:2fr 1.5fr 1.5fr">
+          <div><label>Tambah pelanggan</label><input id="newName"></div>
           <div><label>No. WhatsApp</label><input id="newPhone" type="tel"></div>
+          <div><label>Batas Kredit (Rp)</label><input id="newLimit" type="number" min="0" step="any" placeholder="kosong = default"></div>
         </div>
-        <div class="form-actions"><button type="button" class="btn" data-close>Batal</button><button class="btn btn-primary">Simpan Kontak</button></div>
+        <div class="form-actions"><button type="button" class="btn" data-close>Batal</button><button class="btn btn-primary">Simpan</button></div>
       </form>`, (root) => {
       $('#cf', root).onsubmit = (e) => {
         e.preventDefault();
-        let bad = '';
-        $$('input[data-name]', root).forEach((inp) => {
-          const k = contactKey(inp.dataset.name);
-          if (!inp.value.trim()) { delete state.contacts[k]; return; }
-          if (!validPhone(normPhone(inp.value))) bad = inp.dataset.name;
-          else setPhone(inp.dataset.name, inp.value);
+        const entries = $$('tr[data-name]', root).map((tr) => [tr.dataset.name, $('.cphone', tr).value, $('.climit', tr).value]);
+        const nn = $('#newName', root).value.trim();
+        if (nn) entries.push([nn, $('#newPhone', root).value, $('#newLimit', root).value]);
+        const bad = entries.find(([, ph]) => ph.trim() && !validPhone(normPhone(ph)));
+        if (bad) return toast('Nomor WhatsApp untuk "' + bad[0] + '" tidak valid.', 'error');
+        entries.forEach(([n, ph, lim]) => {
+          const k = contactKey(n);
+          if (ph.trim()) setPhone(n, ph);
+          else if (state.contacts[k]) state.contacts[k].phone = '';
+          setCreditLimit(n, lim.trim());
+          if (nn === n && !ph.trim() && lim.trim() === '' && !state.contacts[k]) state.contacts[k] = { name: n, phone: '' };
         });
-        const nn = $('#newName', root).value.trim(), np = $('#newPhone', root).value;
-        if (nn && np) { if (validPhone(normPhone(np))) setPhone(nn, np); else bad = nn; }
-        save();
-        if (bad) return toast('Nomor untuk "' + bad + '" tidak valid.', 'error');
-        closeModal(); render(); toast('Kontak disimpan');
+        save(); closeModal(); render(); toast('Data pelanggan disimpan');
       };
-    });
+    }, true);
   }
 
   /** Ringkasan piutang & utang yang jatuh tempo, dikirim ke WhatsApp pemilik. */
@@ -1459,6 +1547,19 @@
           </form>
         </div>
         <div class="card">
+          <h3>💳 Kebijakan Kredit Pelanggan</h3>
+          <form id="credit" class="form-grid">
+            <div class="full"><label>Batas kredit default untuk pelanggan (Rp)</label><input name="defaultCreditLimit" type="number" min="0" step="any" value="${num(s.defaultCreditLimit) || ''}" placeholder="kosong / 0 = tanpa batas">
+              <div class="muted" style="font-size:12px;margin-top:4px">Berlaku untuk pelanggan yang belum diberi batas khusus. Batas khusus diatur di Piutang → Pelanggan &amp; Limit.</div></div>
+            <div class="full"><label>Jika penjualan tempo melebihi batas</label><select name="creditMode">
+              <option value="block" ${s.creditMode === 'block' ? 'selected' : ''}>Tolak transaksi</option>
+              <option value="warn" ${s.creditMode === 'warn' ? 'selected' : ''}>Beri peringatan, boleh dilanjutkan</option></select></div>
+            <div class="full"><label style="display:flex;gap:8px;align-items:center;color:var(--text)"><input type="checkbox" name="blockOverdue" ${s.blockOverdue ? 'checked' : ''} style="width:auto">
+              Terapkan juga untuk pelanggan yang masih punya tagihan terlambat</label></div>
+            <div class="full form-actions"><button class="btn btn-primary">Simpan Kebijakan</button></div>
+          </form>
+        </div>
+        <div class="card">
           <h3>Kategori Keuangan</h3>
           <form id="cats" class="form-grid">
             <div class="full"><label>Kategori Pemasukan (satu per baris)</label><textarea name="inc" rows="4">${esc(s.incomeCategories.join('\n'))}</textarea></div>
@@ -1508,6 +1609,12 @@
       Object.assign(s, { ownerWa: normPhone(fd.ownerWa), payInfo: fd.payInfo.trim(), waTemplate: fd.waTemplate.trim() || DEFAULT_WA_TEMPLATE });
       save(); render(); toast('Pengaturan WhatsApp disimpan');
     };
+    $('#credit').onsubmit = (e) => {
+      e.preventDefault();
+      const fd = Object.fromEntries(new FormData(e.target));
+      Object.assign(s, { defaultCreditLimit: Math.max(0, num(fd.defaultCreditLimit)), creditMode: fd.creditMode, blockOverdue: !!fd.blockOverdue });
+      save(); render(); toast('Kebijakan kredit disimpan');
+    };
     $('#cats').onsubmit = (e) => {
       e.preventDefault();
       const fd = Object.fromEntries(new FormData(e.target));
@@ -1551,6 +1658,10 @@
     state.settings.payInfo = 'BCA 1234567890 a.n. Toko Sumber Rejeki';
     [['Warung Maju', '081211112222'], ['Warung Berkah', '081333334444'], ['Pak Rahmat', '085655556666'], ['Bu Siti', '081277778888']]
       .forEach(([n, p]) => setPhone(n, p));
+    setCreditLimit('Warung Maju', 2500000);
+    setCreditLimit('Warung Berkah', 1000000);
+    setCreditLimit('Bu Siti', 0);
+    state.settings.defaultCreditLimit = 500000;
     const items = [
       ['BRG-0001', 'Beras Premium 5kg', 'Sembako', 'karung', 62000, 72000, 5],
       ['BRG-0002', 'Minyak Goreng 2L', 'Sembako', 'botol', 31000, 36000, 10],

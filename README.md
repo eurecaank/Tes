@@ -14,6 +14,7 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 | **Pembelian** | Pembelian dari pemasok, lunas atau tempo; stok bertambah, harga modal dihitung rata-rata tertimbang |
 | **Kas & Keuangan** | Catat pemasukan/pengeluaran lain (gaji, sewa, listrik, dll.), filter per kategori/tanggal, export CSV |
 | **Piutang** | Tagihan ke pelanggan: sisa, jatuh tempo, umur piutang, rekap per pelanggan, terima pembayaran bertahap, piutang lain (kasbon, pinjaman, saldo awal) |
+| **Batas Kredit** | Batas piutang per pelanggan (atau batas default), info sisa limit langsung di form penjualan tempo, tolak atau beri peringatan jika terlampaui, opsi menolak tempo bagi pelanggan yang punya tagihan terlambat |
 | **Pengingat WhatsApp** | Ingatkan pelanggan per faktur atau massal (satu pesan per pelanggan berisi semua tagihannya), buku kontak WhatsApp, riwayat pengingat, ringkasan jatuh tempo harian ke WhatsApp pemilik, template pesan & info rekening bisa diatur |
 | **Utang** | Kewajiban ke pemasok/kreditur: sisa, jatuh tempo, umur utang, bayar bertahap, utang lain (pinjaman bank, saldo awal) |
 | **Laporan** | Laba rugi (pendapatan, HPP, laba kotor, beban, laba bersih), ringkasan arus kas, posisi keuangan (kas, piutang, persediaan, utang, ekuitas), barang terlaris |
@@ -31,6 +32,13 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 Aplikasi tidak mengirim pesan sendiri (tidak ada server). Saat Anda klik **📱 WA / Kirim**, WhatsApp (aplikasi atau WhatsApp Web) terbuka lewat tautan resmi `wa.me` dengan pesan yang sudah terisi; tinggal tekan **Kirim**. Nomor bisa ditulis `0812...`, `+62812...`, atau `812...` dan otomatis diubah ke format internasional.
 
 Kode yang bisa dipakai di template: `{nama}`, `{bisnis}`, `{rincian}`, `{total_sisa}`, `{no}`, `{jatuh_tempo}`, `{info_bayar}`, `{telepon}`.
+
+## Cara Kerja Batas Kredit
+
+- **Terpakai** = total sisa piutang pelanggan yang belum lunas (dari faktur tempo dan piutang lain atas nama yang sama). Setiap pembayaran otomatis membebaskan limit.
+- Atur per pelanggan di **Piutang → Pelanggan & Limit**: kosong = ikut batas default, `0` = tidak boleh tempo, angka lain = batas dalam Rupiah.
+- Atur batas default dan kebijakan (tolak / peringatan, cek tagihan terlambat) di **Pengaturan → Kebijakan Kredit Pelanggan**.
+- Hanya penjualan tempo yang dicek; penjualan tunai dan DP yang menutup seluruh tagihan selalu boleh.
 
 ## Catatan Akuntansi
 

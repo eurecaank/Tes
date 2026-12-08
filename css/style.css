@@ -62,6 +62,8 @@ nav a.active { background: var(--primary); color: #fff; }
 .grid { display: grid; gap: 16px; }
 .grid-4 { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
 .grid-2 { grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
+.grid-aging { grid-template-columns: 2fr 3fr; }
+@media (max-width: 1100px) { .grid-aging { grid-template-columns: 1fr; } }
 .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px; }
 .card h3 { margin: 0 0 12px; font-size: 15px; }
 .stat-label { color: var(--muted); font-size: 13px; }
@@ -129,6 +131,10 @@ td.actions .btn { margin-left: 4px; }
 .totals { margin-top: 12px; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .totals div { display: flex; gap: 20px; min-width: 260px; justify-content: space-between; }
 .totals .grand { font-size: 18px; font-weight: 700; }
+
+/* Credit limit box */
+.credit-box { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; padding: 10px 12px; font-size: 13px; display: flex; flex-direction: column; gap: 4px; }
+.credit-box.bad { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
 
 /* Report */
 .report-row { display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px dashed var(--border); }
