@@ -10,6 +10,7 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 | **Dashboard** | Saldo kas, penjualan & laba bulan ini, nilai persediaan, grafik arus kas 6 bulan, peringatan stok menipis |
 | **Data Barang** | Tambah/edit/hapus barang (SKU, kategori, satuan, harga beli/jual, margin, stok minimum), filter, export CSV |
 | **Mutasi Stok** | Riwayat stok masuk/keluar, penyesuaian & stok opname |
+| **Kasir (POS)** | Layar kasir cepat: klik barang atau scan barcode, ubah jumlah, diskon Rp/%, Tunai/QRIS/Transfer/Kartu, tombol uang pas & kembalian, struk thermal 58/80 mm, kirim struk via WhatsApp, rekap/tutup kasir harian, pintasan keyboard |
 | **Penjualan** | Faktur dengan banyak item, diskon, metode bayar, **lunas atau tempo (dengan DP & jatuh tempo)**; stok & kas otomatis; cetak faktur |
 | **Pembelian** | Pembelian dari pemasok, lunas atau tempo; stok bertambah, harga modal dihitung rata-rata tertimbang |
 | **Kas & Keuangan** | Catat pemasukan/pengeluaran lain (gaji, sewa, listrik, dll.), filter per kategori/tanggal, export CSV |
@@ -33,6 +34,21 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 Aplikasi tidak mengirim pesan sendiri (tidak ada server). Saat Anda klik **📱 WA / Kirim**, WhatsApp (aplikasi atau WhatsApp Web) terbuka lewat tautan resmi `wa.me` dengan pesan yang sudah terisi; tinggal tekan **Kirim**. Nomor bisa ditulis `0812...`, `+62812...`, atau `812...` dan otomatis diubah ke format internasional.
 
 Kode yang bisa dipakai di template: `{nama}`, `{bisnis}`, `{rincian}`, `{total_sisa}`, `{no}`, `{jatuh_tempo}`, `{info_bayar}`, `{telepon}`.
+
+## Cara Pakai Kasir (POS)
+
+- Buka menu **Kasir (POS)**. Klik barang, atau arahkan scanner barcode ke kotak pencarian (scanner USB/Bluetooth biasa mengetik kode lalu Enter). Barcode diisi di Data Barang; SKU juga bisa di-scan/diketik.
+- Pintasan: **F2** cari/scan, **F4** uang diterima, **F9** bayar, **Enter** cetak struk, **Esc** transaksi baru.
+- Diskon bisa ditulis `5000` atau `10%`. Penjualan kasir tercatat sama seperti penjualan biasa (stok, kas, laporan).
+- Keranjang tersimpan otomatis, jadi tidak hilang bila halaman tertutup.
+- **📋 Rekap** menampilkan dan mencetak rekap harian: jumlah transaksi, omzet, uang masuk per metode, dan barang terjual.
+- Penjualan tempo tetap lewat menu **Penjualan** (dengan cek batas kredit).
+
+### Printer Thermal
+
+- Atur lebar kertas (58/80 mm), logo, dan catatan kaki di **Pengaturan → Kasir & Struk**, lalu klik **Cetak Struk Uji**.
+- Di jendela cetak: pilih printer thermal dan set **Margin: Tidak ada**. Ukuran halaman otomatis mengikuti panjang struk.
+- Centang **Langsung buka jendela cetak setelah pembayaran** agar lebih cepat. Untuk cetak tanpa jendela dialog sama sekali, jalankan Chrome dengan opsi `--kiosk-printing`.
 
 ## Cara Cetak Surat Tagihan
 

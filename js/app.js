@@ -44,6 +44,10 @@
       letterDays: 7, // batas waktu pembayaran di surat tagihan (hari)
       logo: '', // gambar (data URL) untuk kop faktur, surat & sidebar
       signImage: '', // gambar tanda tangan / cap untuk surat tagihan
+      receiptWidth: 58, // lebar kertas struk thermal (mm): 58 atau 80
+      receiptFooter: 'Terima kasih atas kunjungan Anda\nBarang yang sudah dibeli tidak dapat ditukar',
+      receiptLogo: true,
+      autoPrintReceipt: false,
       payInfo: '',
       waTemplate: DEFAULT_WA_TEMPLATE,
       incomeCategories: [CAT_SALE, 'Pendapatan Lain', 'Modal Masuk'],
@@ -145,10 +149,16 @@
     URL.revokeObjectURL(a.href);
   }
   /** Cetak potongan HTML saja (di luar jendela modal), mendukung banyak halaman. */
-  function printHTML(html) {
+  function printHTML(html, pageCss) {
     const root = $('#printRoot');
     root.innerHTML = html;
-    const done = () => { root.innerHTML = ''; window.removeEventListener('afterprint', done); };
+    let style = null;
+    if (pageCss) {
+      style = document.createElement('style');
+      style.textContent = pageCss;
+      document.head.appendChild(style);
+    }
+    const done = () => { root.innerHTML = ''; if (style) style.remove(); window.removeEventListener('afterprint', done); };
     window.addEventListener('afterprint', done);
     window.print();
   }
@@ -397,6 +407,7 @@
     dashboard: { title: 'Dashboard', render: renderDashboard },
     produk: { title: 'Data Barang', render: renderProducts },
     stok: { title: 'Mutasi Stok', render: renderStock },
+    kasir: { title: 'Kasir (POS)', render: renderPOS },
     penjualan: { title: 'Penjualan', render: renderSales },
     pembelian: { title: 'Pembelian', render: renderPurchases },
     keuangan: { title: 'Kas & Keuangan', render: renderFinance },
@@ -600,6 +611,7 @@
         <div><label>SKU / Kode</label><input name="sku" value="${esc(p.sku)}" required></div>
         <div><label>Satuan</label><input name="unit" value="${esc(p.unit)}" placeholder="pcs, kg, box..." required></div>
         <div class="full"><label>Nama Barang</label><input name="name" value="${esc(p.name)}" required></div>
+        <div class="full"><label>Barcode (opsional — untuk scanner di kasir)</label><input name="barcode" value="${esc(p.barcode || '')}" placeholder="scan atau ketik kode barcode kemasan"></div>
         <div class="full"><label>Kategori</label><input name="category" value="${esc(p.category)}" list="catList"><datalist id="catList">${cats.map((c) => `<option value="${esc(c)}">`).join('')}</datalist></div>
         <div><label>Harga Beli (modal)</label><input name="buyPrice" type="number" min="0" step="any" value="${p.buyPrice}"></div>
         <div><label>Harga Jual</label><input name="sellPrice" type="number" min="0" step="any" value="${p.sellPrice}"></div>
@@ -612,7 +624,9 @@
         const fd = Object.fromEntries(new FormData(e.target));
         const sku = fd.sku.trim();
         if (state.products.some((x) => x.sku.toLowerCase() === sku.toLowerCase() && x.id !== p.id)) return toast('SKU sudah dipakai barang lain.', 'error');
-        const data = { sku, name: fd.name.trim(), category: fd.category.trim(), unit: fd.unit.trim(), buyPrice: num(fd.buyPrice), sellPrice: num(fd.sellPrice), minStock: num(fd.minStock) };
+        const barcode = (fd.barcode || '').trim();
+        if (barcode && state.products.some((x) => x.barcode === barcode && x.id !== p.id)) return toast('Barcode sudah dipakai barang lain.', 'error');
+        const data = { sku, barcode, name: fd.name.trim(), category: fd.category.trim(), unit: fd.unit.trim(), buyPrice: num(fd.buyPrice), sellPrice: num(fd.sellPrice), minStock: num(fd.minStock) };
         if (isNew) {
           const np = Object.assign({ id: uid(), stock: num(fd.stock) }, data);
           state.products.push(np);
@@ -869,12 +883,8 @@
         if (!items.length) return toast('Tambahkan minimal satu barang.', 'error');
 
         if (isSale) {
-          const need = {};
-          items.forEach((i) => (need[i.productId] = (need[i.productId] || 0) + i.qty));
-          for (const pid in need) {
-            const p = product(pid);
-            if (need[pid] > p.stock) return toast(`Stok "${p.name}" tidak cukup (tersisa ${fmtNum(p.stock)}).`, 'error');
-          }
+          const problem = stockProblem(items);
+          if (problem) return toast(problem, 'error');
         }
 
         const sub = items.reduce((a, i) => a + i.qty * i.price, 0);
@@ -892,43 +902,70 @@
           }
         }
         if (fd.phone) setPhone(fd.party, fd.phone);
-        const counterKey = isSale ? 'sale' : 'purchase';
-        state.counters[counterKey] = (state.counters[counterKey] || 0) + 1;
-        const ym = fd.date.slice(0, 7).replace('-', '');
-        const no = (isSale ? 'INV-' : 'PO-') + ym + '-' + pad(state.counters[counterKey]);
-        const id = uid();
-
-        const finalItems = items.map((i) => {
-          const p = product(i.productId);
-          const item = { productId: p.id, name: p.name, unit: p.unit, qty: i.qty, price: i.price };
-          if (isSale) {
-            item.cost = p.buyPrice; // HPP saat transaksi
-            p.stock -= i.qty;
-            addMovement(p.id, 'out', i.qty, fd.date, no, 'Penjualan' + (fd.party ? ' ke ' + fd.party : ''));
-          } else {
-            // Harga pokok rata-rata tertimbang (average cost)
-            const newStock = p.stock + i.qty;
-            p.buyPrice = newStock > 0 ? ((Math.max(p.stock, 0) * p.buyPrice) + (i.qty * i.price)) / (Math.max(p.stock, 0) + i.qty) : i.price;
-            p.stock = newStock;
-            addMovement(p.id, 'in', i.qty, fd.date, no, 'Pembelian' + (fd.party ? ' dari ' + fd.party : ''));
-          }
-          return item;
+        const inv = commitInvoice(kind, {
+          date: fd.date, party: fd.party.trim(), items, discount, method: fd.method, credit, paidNow,
+          dueDate: fd.dueDate, note: fd.note,
         });
-
-        const inv = {
-          id, no, date: fd.date, party: fd.party.trim(), items: finalItems, subtotal: sub, discount, total,
-          method: credit ? 'Tempo' : fd.method, dueDate: credit && paidNow < total ? fd.dueDate : '', note: fd.note, payments: [],
-        };
-        (isSale ? state.sales : state.purchases).push(inv);
-        if (paidNow > 0) {
-          const label = paidNow < total ? 'Uang muka ' : (isSale ? 'Penjualan ' : 'Pembelian ');
-          recordPayment(kind, inv, { date: fd.date, amount: paidNow, method: fd.method, note: label + no + (inv.party ? ' — ' + inv.party : '') });
-        }
+        const no = inv.no;
         save(); closeModal(); render();
         toast((isSale ? 'Penjualan ' : 'Pembelian ') + no + ' tersimpan');
         if (isSale) viewInvoice(kind, inv);
       };
     });
+  }
+
+  /** Pesan galat jika stok tidak cukup untuk daftar item {productId, qty}. */
+  function stockProblem(items) {
+    const need = {};
+    items.forEach((i) => (need[i.productId] = (need[i.productId] || 0) + i.qty));
+    for (const pid in need) {
+      const p = product(pid);
+      if (!p) return 'Barang tidak ditemukan.';
+      if (need[pid] > p.stock) return `Stok "${p.name}" tidak cukup (tersisa ${fmtNum(p.stock)}).`;
+    }
+    return '';
+  }
+
+  /**
+   * Simpan faktur penjualan/pembelian: nomor, stok, HPP/harga rata-rata, mutasi, dan pembayaran.
+   * Dipakai form faktur dan kasir (POS). Validasi dilakukan pemanggil.
+   */
+  function commitInvoice(kind, o) {
+    const isSale = kind === 'sale';
+    state.counters[kind] = (state.counters[kind] || 0) + 1;
+    const no = (isSale ? 'INV-' : 'PO-') + o.date.slice(0, 7).replace('-', '') + '-' + pad(state.counters[kind]);
+    const party = (o.party || '').trim();
+    const items = o.items.map((i) => {
+      const p = product(i.productId);
+      const item = { productId: p.id, name: p.name, unit: p.unit, qty: i.qty, price: i.price };
+      if (isSale) {
+        item.cost = p.buyPrice; // HPP saat transaksi
+        p.stock -= i.qty;
+        addMovement(p.id, 'out', i.qty, o.date, no, (o.extra && o.extra.pos ? 'Penjualan kasir' : 'Penjualan') + (party ? ' ke ' + party : ''));
+      } else {
+        // Harga pokok rata-rata tertimbang (average cost)
+        const base = Math.max(p.stock, 0);
+        p.buyPrice = base + i.qty > 0 ? (base * p.buyPrice + i.qty * i.price) / (base + i.qty) : i.price;
+        p.stock += i.qty;
+        addMovement(p.id, 'in', i.qty, o.date, no, 'Pembelian' + (party ? ' dari ' + party : ''));
+      }
+      return item;
+    });
+    const subtotal = items.reduce((a, i) => a + i.qty * i.price, 0);
+    const discount = Math.min(o.discount || 0, subtotal);
+    const total = round2(subtotal - discount);
+    const paidNow = o.credit ? Math.min(o.paidNow || 0, total) : total;
+    const now = new Date();
+    const inv = Object.assign({
+      id: uid(), no, date: o.date, time: pad(now.getHours(), 2) + ':' + pad(now.getMinutes(), 2), party, items, subtotal, discount, total,
+      method: o.credit ? 'Tempo' : o.method, dueDate: o.credit && paidNow < total ? o.dueDate : '', note: o.note || '', payments: [],
+    }, o.extra || {});
+    (isSale ? state.sales : state.purchases).push(inv);
+    if (paidNow > 0) {
+      const label = paidNow < total ? 'Uang muka ' : (isSale ? 'Penjualan ' : 'Pembelian ');
+      recordPayment(kind, inv, { date: o.date, amount: paidNow, method: o.method, note: label + no + (party ? ' — ' + party : '') });
+    }
+    return inv;
   }
 
   function viewInvoice(kind, inv) {
@@ -958,9 +995,10 @@
         ${isSale ? '<p style="text-align:center" class="muted">Terima kasih atas pembelian Anda!</p>' : ''}
       </div>
       ${paymentSection(inv, kind)}
-      <div class="form-actions no-print"><button class="btn" data-close>Tutup</button><button class="btn btn-primary" id="printBtn">🖨 Cetak</button></div>`,
+      <div class="form-actions no-print"><button class="btn" data-close>Tutup</button>${isSale ? '<button class="btn" id="receiptBtn">🧾 Cetak Struk</button>' : ''}<button class="btn btn-primary" id="printBtn">🖨 Cetak Faktur</button></div>`,
     (root) => {
       $('#printBtn', root).onclick = () => printHTML($('.print-area', root).outerHTML);
+      if ($('#receiptBtn', root)) $('#receiptBtn', root).onclick = () => printReceipt(receiptHTML(inv, true));
       bindPaymentSection(root, kind, inv, () => viewInvoice(kind, inv));
     });
   }
@@ -1138,6 +1176,361 @@
         else Object.assign(t, data);
         save(); closeModal(); render(); toast('Transaksi disimpan');
       };
+    });
+  }
+
+  // =========================================================
+  // KASIR (POS) & STRUK THERMAL
+  // =========================================================
+  const CART_KEY = STORAGE_KEY + '-pos-cart';
+  let pos = loadCart();
+  function loadCart() {
+    try { return Object.assign({ items: [], discount: '', party: '', method: 'Tunai', received: '' }, JSON.parse(localStorage.getItem(CART_KEY) || '{}')); }
+    catch (e) { return { items: [], discount: '', party: '', method: 'Tunai', received: '' }; }
+  }
+  const saveCart = () => localStorage.setItem(CART_KEY, JSON.stringify(pos));
+  const resetCart = () => { pos = { items: [], discount: '', party: '', method: pos.method === 'Tunai' ? 'Tunai' : pos.method, received: '' }; saveCart(); };
+
+  function cartTotals() {
+    const subtotal = pos.items.reduce((a, i) => a + i.qty * i.price, 0);
+    const d = String(pos.discount || '').trim();
+    let discount = d.endsWith('%') ? subtotal * Math.min(100, num(d)) / 100 : num(d);
+    discount = Math.round(Math.max(0, Math.min(discount, subtotal)));
+    const total = subtotal - discount;
+    const received = pos.method === 'Tunai' ? num(pos.received) : total;
+    return { subtotal, discount, total, received, change: Math.max(0, received - total), count: pos.items.reduce((a, i) => a + i.qty, 0) };
+  }
+
+  function cartAdd(p, qty = 1) {
+    const line = pos.items.find((i) => i.productId === p.id);
+    const inCart = line ? line.qty : 0;
+    if (inCart + qty > p.stock) return toast(`Stok "${p.name}" tinggal ${fmtNum(p.stock)} ${p.unit}.`, 'error');
+    if (line) line.qty += qty;
+    else pos.items.push({ productId: p.id, qty, price: p.sellPrice });
+    saveCart();
+    return true;
+  }
+
+  /** Cari barang dari input scanner: barcode atau SKU persis. */
+  const findByCode = (code) => {
+    const c = code.trim().toLowerCase();
+    return c && state.products.find((p) => (p.barcode && p.barcode.toLowerCase() === c) || p.sku.toLowerCase() === c);
+  };
+
+  /** Rekap penjualan & uang masuk hari ini. */
+  function todaySummary(date) {
+    const sales = state.sales.filter((x) => x.date === date);
+    const income = state.transactions.filter((t) => t.date === date && t.type === 'income');
+    const byMethod = {};
+    income.filter((t) => t.category === CAT_SALE).forEach((t) => (byMethod[t.method || 'Tunai'] = (byMethod[t.method || 'Tunai'] || 0) + t.amount));
+    const items = {};
+    sales.forEach((x) => x.items.forEach((i) => { const r = items[i.name] || (items[i.name] = { qty: 0, unit: i.unit, total: 0 }); r.qty += i.qty; r.total += i.qty * i.price; }));
+    return {
+      count: sales.length, omzet: sales.reduce((a, x) => a + x.total, 0), discount: sales.reduce((a, x) => a + (x.discount || 0), 0),
+      profit: sales.reduce((a, x) => a + x.total - x.items.reduce((b, i) => b + i.cost * i.qty, 0), 0),
+      credit: sales.reduce((a, x) => a + remainingOf(x), 0), byMethod,
+      cashIn: income.filter((t) => t.category === CAT_SALE).reduce((a, t) => a + t.amount, 0),
+      items: Object.entries(items).sort((a, b) => b[1].total - a[1].total),
+    };
+  }
+
+  function renderPOS(el) {
+    const cats = [...new Set(state.products.map((p) => p.category).filter(Boolean))].sort();
+    let cat = '';
+    el.innerHTML = `
+      <div class="pos">
+        <div class="pos-left">
+          <div class="pos-search">
+            <input id="posQ" type="search" placeholder="🔍 Scan barcode atau cari nama / SKU…  (F2)" autocomplete="off">
+          </div>
+          <div class="pos-cats" id="posCats">
+            <button class="chip active" data-cat="">Semua</button>${cats.map((c) => `<button class="chip" data-cat="${esc(c)}">${esc(c)}</button>`).join('')}
+          </div>
+          <div class="pos-grid" id="posGrid"></div>
+        </div>
+        <div class="pos-right">
+          <div class="pos-today" id="posToday"></div>
+          <div class="pos-cart" id="posCart"></div>
+          <div class="pos-bottom" id="posBottom"></div>
+        </div>
+      </div>`;
+
+    const drawGrid = () => {
+      const q = $('#posQ').value.trim().toLowerCase();
+      const list = state.products.filter((p) => (!cat || p.category === cat) &&
+        (!q || p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q) || (p.barcode || '').includes(q)))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      $('#posGrid').innerHTML = list.length ? list.map((p) => {
+        const inCart = (pos.items.find((i) => i.productId === p.id) || {}).qty || 0;
+        const left = p.stock - inCart;
+        return `<button class="pos-item ${left <= 0 ? 'out' : ''}" data-id="${p.id}" ${left <= 0 ? 'disabled' : ''}>
+          ${inCart ? `<span class="pos-badge">${fmtNum(inCart)}</span>` : ''}
+          <span class="pos-item-name">${esc(p.name)}</span>
+          <span class="pos-item-price">${rupiah(p.sellPrice)}</span>
+          <span class="pos-item-stock ${p.stock <= p.minStock ? 'text-red' : ''}">${left <= 0 ? 'Habis' : 'Stok ' + fmtNum(left) + ' ' + esc(p.unit)}</span>
+        </button>`;
+      }).join('') : `<div class="empty" style="grid-column:1/-1">${state.products.length ? 'Barang tidak ditemukan.' : 'Belum ada barang. Tambahkan di menu Data Barang.'}</div>`;
+    };
+
+    const drawToday = () => {
+      const t = todaySummary(today());
+      $('#posToday').innerHTML = `<div><strong>Hari ini</strong> · ${t.count} transaksi · ${rupiah(t.omzet)}</div>
+        <button class="btn btn-sm" id="recapBtn" title="Rekap / tutup kasir">📋 Rekap</button>`;
+      $('#recapBtn').onclick = () => recapModal();
+    };
+
+    const drawCart = () => {
+      const tt = cartTotals();
+      $('#posCart').innerHTML = pos.items.length ? pos.items.map((i, idx) => {
+        const p = product(i.productId);
+        return `<div class="cart-line" data-idx="${idx}">
+          <div class="cart-name"><strong>${esc(p ? p.name : '(dihapus)')}</strong><span class="muted">${rupiah(i.price)} / ${esc(p ? p.unit : '')}</span></div>
+          <div class="cart-qty"><button class="qbtn" data-dec>−</button><input class="qinput" type="number" min="0" step="any" value="${i.qty}"><button class="qbtn" data-inc>+</button></div>
+          <div class="cart-sub">${rupiah(i.qty * i.price)}</div>
+          <button class="icon-btn" data-rm title="Hapus">✕</button>
+        </div>`;
+      }).join('') : '<div class="empty">🛒 Keranjang kosong<br><span style="font-size:12px">Klik barang atau scan barcode untuk menambahkan.</span></div>';
+
+      const quick = [...new Set([tt.total, Math.ceil(tt.total / 5000) * 5000, Math.ceil(tt.total / 10000) * 10000, Math.ceil(tt.total / 50000) * 50000, Math.ceil(tt.total / 100000) * 100000])]
+        .filter((v) => v >= tt.total && v > 0).slice(0, 4);
+      const ready = pos.items.length && (pos.method !== 'Tunai' || tt.received >= tt.total);
+      $('#posBottom').innerHTML = `
+        <div class="pos-row"><span>Subtotal (${fmtNum(tt.count)} item)</span><span>${rupiah(tt.subtotal)}</span></div>
+        <div class="pos-row"><label for="posDisc" style="margin:0">Diskon <span class="muted">(Rp atau %)</span></label><input id="posDisc" value="${esc(pos.discount)}" placeholder="0" style="width:110px;text-align:right"></div>
+        ${tt.discount ? `<div class="pos-row muted"><span></span><span>− ${rupiah(tt.discount)}</span></div>` : ''}
+        <div class="pos-row pos-total"><span>TOTAL</span><span>${rupiah(tt.total)}</span></div>
+        <div class="pos-methods">${['Tunai', 'QRIS', 'Transfer', 'Kartu'].map((m) => `<button class="chip ${pos.method === m ? 'active' : ''}" data-method="${m}">${m}</button>`).join('')}</div>
+        ${pos.method === 'Tunai' ? `
+          <div class="pos-row"><label for="posCash" style="margin:0">Uang diterima <span class="muted">(F4)</span></label><input id="posCash" type="number" min="0" step="any" value="${esc(pos.received)}" placeholder="0" style="width:140px;text-align:right"></div>
+          <div class="pos-quick">${quick.map((v) => `<button class="btn btn-sm" data-cash="${v}">${v === tt.total ? 'Uang pas' : rupiah(v)}</button>`).join('')}</div>
+          <div class="pos-row pos-change"><span>Kembalian</span><span class="${tt.received && tt.received < tt.total ? 'text-red' : 'text-green'}">${tt.received && tt.received < tt.total ? 'kurang ' + rupiah(tt.total - tt.received) : rupiah(tt.change)}</span></div>` : ''}
+        <input id="posParty" value="${esc(pos.party)}" placeholder="Nama pelanggan (opsional)" list="partyList" autocomplete="off" style="margin-top:8px">${partyDatalist('sale')}
+        <div class="pos-actions">
+          <button class="btn" id="posClear" ${pos.items.length ? '' : 'disabled'}>Batal</button>
+          <button class="btn btn-primary pos-paybtn" id="posPay" ${ready ? '' : 'disabled'}>💳 Bayar ${rupiah(tt.total)} <span style="opacity:.7;font-size:12px">(F9)</span></button>
+        </div>`;
+      bindBottom();
+    };
+
+    const refresh = (focusId) => {
+      drawCart(); drawGrid();
+      if (focusId && $('#' + focusId)) { const f = $('#' + focusId); f.focus(); const v = f.value; f.value = ''; f.value = v; }
+    };
+
+    function bindBottom() {
+      $('#posDisc').oninput = (e) => { pos.discount = e.target.value; saveCart(); refresh('posDisc'); };
+      $('#posParty').oninput = (e) => { pos.party = e.target.value; saveCart(); };
+      if ($('#posCash')) $('#posCash').oninput = (e) => { pos.received = e.target.value; saveCart(); refresh('posCash'); };
+      $$('[data-method]', el).forEach((b) => (b.onclick = () => { pos.method = b.dataset.method; saveCart(); refresh(); }));
+      $$('[data-cash]', el).forEach((b) => (b.onclick = () => { pos.received = b.dataset.cash; saveCart(); refresh(); $('#posPay').focus(); }));
+      $('#posClear').onclick = () => { if (confirm('Kosongkan keranjang?')) { resetCart(); refresh(); $('#posQ').focus(); } };
+      $('#posPay').onclick = pay;
+    }
+
+    function pay() {
+      const tt = cartTotals();
+      if (!pos.items.length) return;
+      if (pos.method === 'Tunai' && tt.received < tt.total) { toast('Uang diterima kurang dari total.', 'error'); return $('#posCash') && $('#posCash').focus(); }
+      const items = pos.items.filter((i) => i.qty > 0);
+      const problem = stockProblem(items);
+      if (problem) return toast(problem, 'error');
+      const inv = commitInvoice('sale', {
+        date: today(), party: pos.party.trim(), items, discount: tt.discount, method: pos.method, credit: false,
+        extra: { pos: true, cash: { received: tt.received, change: tt.change } },
+      });
+      save();
+      resetCart();
+      refresh();
+      drawToday();
+      receiptModal(inv);
+      if (state.settings.autoPrintReceipt) printReceipt(receiptHTML(inv));
+    }
+
+    $('#posQ').addEventListener('input', drawGrid);
+    $('#posQ').addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      const v = e.target.value;
+      let p = findByCode(v);
+      if (!p) {
+        const q = v.trim().toLowerCase();
+        const matches = state.products.filter((x) => q && (x.name.toLowerCase().includes(q) || x.sku.toLowerCase().includes(q)));
+        if (matches.length === 1) p = matches[0];
+      }
+      if (!p) return toast(v.trim() ? `Barang "${v.trim()}" tidak ditemukan.` : 'Ketik atau scan kode barang.', 'error');
+      if (cartAdd(p)) { e.target.value = ''; refresh(); e.target.focus(); }
+    });
+    $('#posGrid').onclick = (e) => {
+      const b = e.target.closest('.pos-item');
+      if (b && cartAdd(product(b.dataset.id))) refresh();
+    };
+    $('#posCats').onclick = (e) => {
+      const b = e.target.closest('[data-cat]');
+      if (!b) return;
+      cat = b.dataset.cat;
+      $$('#posCats .chip').forEach((c) => c.classList.toggle('active', c === b));
+      drawGrid();
+    };
+    $('#posCart').addEventListener('click', (e) => {
+      const line = e.target.closest('.cart-line');
+      if (!line) return;
+      const it = pos.items[Number(line.dataset.idx)];
+      const p = product(it.productId);
+      if (e.target.closest('[data-rm]')) pos.items.splice(Number(line.dataset.idx), 1);
+      else if (e.target.closest('[data-inc]')) { if (it.qty + 1 > p.stock) return toast(`Stok "${p.name}" tinggal ${fmtNum(p.stock)}.`, 'error'); it.qty += 1; }
+      else if (e.target.closest('[data-dec]')) { it.qty -= 1; if (it.qty <= 0) pos.items.splice(Number(line.dataset.idx), 1); }
+      else return;
+      saveCart(); refresh();
+    });
+    $('#posCart').addEventListener('change', (e) => {
+      if (!e.target.classList.contains('qinput')) return;
+      const idx = Number(e.target.closest('.cart-line').dataset.idx);
+      const it = pos.items[idx];
+      const p = product(it.productId);
+      const q = num(e.target.value);
+      if (q > p.stock) toast(`Stok "${p.name}" tinggal ${fmtNum(p.stock)}.`, 'error');
+      it.qty = Math.min(Math.max(0, q), p.stock);
+      if (it.qty <= 0) pos.items.splice(idx, 1);
+      saveCart(); refresh();
+    });
+
+    // buang item keranjang yang barangnya sudah dihapus
+    pos.items = pos.items.filter((i) => product(i.productId));
+    drawToday(); refresh();
+    $('#posQ').focus();
+    renderPOS.pay = pay;
+  }
+
+  /** HTML struk thermal. */
+  function receiptHTML(inv, copy) {
+    const s = state.settings;
+    const w = Number(s.receiptWidth) === 80 ? 80 : 58;
+    const row = (l, r, cls = '') => `<div class="r-row ${cls}"><span>${l}</span><span>${r}</span></div>`;
+    const n = (v) => Math.round(v).toLocaleString('id-ID');
+    const cash = inv.cash || {};
+    return `<div class="receipt r${w}">
+      ${s.receiptLogo && s.logo ? `<div class="r-center"><img src="${s.logo}" class="r-logo" alt=""></div>` : ''}
+      <div class="r-center r-biz">${esc(s.name)}</div>
+      ${s.address ? `<div class="r-center">${esc(s.address)}</div>` : ''}
+      ${s.phone ? `<div class="r-center">Telp ${esc(s.phone)}</div>` : ''}
+      <div class="r-line"></div>
+      ${row('No', esc(inv.no))}
+      ${row('Tanggal', fmtDate(inv.date) + (inv.time ? ' ' + inv.time : ''))}
+      ${inv.party ? row('Pelanggan', esc(inv.party)) : ''}
+      ${copy ? '<div class="r-center">*** SALINAN ***</div>' : ''}
+      <div class="r-line"></div>
+      ${inv.items.map((i) => `<div class="r-item">${esc(i.name)}</div>${row(`&nbsp;&nbsp;${fmtNum(i.qty)} x ${n(i.price)}`, n(i.qty * i.price))}`).join('')}
+      <div class="r-line"></div>
+      ${row('Subtotal', n(inv.subtotal))}
+      ${inv.discount ? row('Diskon', '-' + n(inv.discount)) : ''}
+      ${row('TOTAL', n(inv.total), 'r-total')}
+      ${inv.method === 'Tempo' ? row('Dibayar', n(paidOf(inv))) + row('Sisa (tempo)', n(remainingOf(inv))) + (inv.dueDate ? row('Jatuh tempo', fmtDate(inv.dueDate)) : '')
+        : row(esc(inv.method || 'Tunai'), n(cash.received || inv.total)) + (cash.change ? row('Kembali', n(cash.change)) : '')}
+      <div class="r-line"></div>
+      ${(s.receiptFooter || '').split('\n').filter(Boolean).map((l) => `<div class="r-center">${esc(l)}</div>`).join('')}
+      <div class="r-feed"></div>
+    </div>`;
+  }
+
+  /** Teks struk untuk dikirim lewat WhatsApp. */
+  function receiptText(inv) {
+    const n = (v) => rupiah(v);
+    const cash = inv.cash || {};
+    return [`*${state.settings.name}*`, `${inv.no} · ${fmtDate(inv.date)}${inv.time ? ' ' + inv.time : ''}`, '',
+      ...inv.items.map((i) => `${i.name}\n  ${fmtNum(i.qty)} x ${n(i.price)} = ${n(i.qty * i.price)}`), '',
+      `Subtotal: ${n(inv.subtotal)}`, inv.discount ? `Diskon: -${n(inv.discount)}` : '', `*TOTAL: ${n(inv.total)}*`,
+      `${inv.method}: ${n(cash.received || inv.total)}`, cash.change ? `Kembali: ${n(cash.change)}` : '', '',
+      ...(state.settings.receiptFooter || '').split('\n')].filter((l, i, a) => l !== '' || a[i - 1] !== '').join('\n').trim();
+  }
+
+  /** Cetak struk: ukuran halaman disesuaikan lebar kertas & panjang isi. */
+  function printReceipt(html) {
+    const w = Number(state.settings.receiptWidth) === 80 ? 80 : 58;
+    const probe = document.createElement('div');
+    probe.style.cssText = `position:absolute;left:-9999px;top:0;width:${w}mm;`;
+    probe.innerHTML = html;
+    document.body.appendChild(probe);
+    const imgs = $$('img', probe);
+    const go = () => {
+      const mm = Math.ceil(probe.offsetHeight * 25.4 / 96) + 4;
+      probe.remove();
+      printHTML(html, `@page { size: ${w}mm ${Math.max(mm, 40)}mm; margin: 0; }`);
+    };
+    // tunggu gambar logo termuat agar tinggi struk akurat
+    Promise.all(imgs.map((im) => (im.complete ? 1 : new Promise((r) => { im.onload = im.onerror = r; })))).then(go);
+  }
+
+  function receiptModal(inv) {
+    const cash = inv.cash || {};
+    openModal('Transaksi Berhasil ✓', `
+      <div class="receipt-done">
+        <div>
+          <div class="muted">Total</div><div class="stat-value">${rupiah(inv.total)}</div>
+          ${cash.change ? `<div class="muted mt">Kembalian</div><div class="stat-value text-green" style="font-size:30px">${rupiah(cash.change)}</div>` : ''}
+          <div class="muted mt" style="font-size:12px">${esc(inv.no)} · ${esc(inv.method)}</div>
+          <div class="mt"><label>Kirim struk via WhatsApp</label>
+            <div style="display:flex;gap:6px"><input id="rcPhone" type="tel" value="${esc(phoneOf(inv.party))}" placeholder="08xx…"><button class="btn btn-wa" id="rcWa">📱</button></div></div>
+        </div>
+        <div class="receipt-preview">${receiptHTML(inv)}</div>
+      </div>
+      <div class="form-actions"><button class="btn" id="rcNew">Transaksi Baru (Esc)</button><button class="btn btn-primary" id="rcPrint">🧾 Cetak Struk (Enter)</button></div>`,
+    (root) => {
+      $('#rcPrint', root).onclick = () => printReceipt(receiptHTML(inv));
+      $('#rcNew', root).onclick = () => { closeModal(); const q = $('#posQ'); if (q) q.focus(); };
+      $('#rcWa', root).onclick = () => {
+        const p = normPhone($('#rcPhone', root).value);
+        if (!validPhone(p)) return toast('Nomor WhatsApp tidak valid.', 'error');
+        if (inv.party) { setPhone(inv.party, p); save(); }
+        openWa(p, receiptText(inv));
+      };
+      setTimeout(() => $('#rcPrint', root).focus(), 0);
+    });
+  }
+
+  /** Rekap kasir harian (tutup kasir), bisa dicetak di kertas thermal. */
+  function recapModal(date) {
+    date = date || today();
+    const t = todaySummary(date);
+    const n = (v) => Math.round(v).toLocaleString('id-ID');
+    const w = Number(state.settings.receiptWidth) === 80 ? 80 : 58;
+    const row = (l, r, cls = '') => `<div class="r-row ${cls}"><span>${l}</span><span>${r}</span></div>`;
+    const now = new Date();
+    const html = `<div class="receipt r${w}">
+      <div class="r-center r-biz">${esc(state.settings.name)}</div>
+      <div class="r-center">REKAP KASIR</div>
+      <div class="r-center">${fmtDate(date)} · dicetak ${pad(now.getHours(), 2)}:${pad(now.getMinutes(), 2)}</div>
+      <div class="r-line"></div>
+      ${row('Jumlah transaksi', t.count)}
+      ${row('Total diskon', n(t.discount))}
+      ${row('OMZET', n(t.omzet), 'r-total')}
+      ${row('Laba kotor', n(t.profit))}
+      <div class="r-line"></div>
+      <div>Uang masuk penjualan:</div>
+      ${Object.entries(t.byMethod).map(([m, v]) => row('&nbsp;&nbsp;' + esc(m), n(v))).join('') || row('&nbsp;&nbsp;-', '0')}
+      ${row('Total uang masuk', n(t.cashIn), 'r-total')}
+      ${t.credit ? row('Penjualan tempo (belum dibayar)', n(t.credit)) : ''}
+      <div class="r-line"></div>
+      <div>Barang terjual:</div>
+      ${t.items.map(([name, r]) => `<div class="r-item">${esc(name)}</div>${row('&nbsp;&nbsp;' + fmtNum(r.qty) + ' ' + esc(r.unit), n(r.total))}`).join('') || '<div>-</div>'}
+      <div class="r-line"></div>
+      <div class="r-center">Tanda tangan kasir</div><div style="height:40px"></div><div class="r-center">(______________)</div>
+      <div class="r-feed"></div>
+    </div>`;
+    openModal('Rekap Kasir', `
+      <div class="toolbar"><label style="margin:0">Tanggal</label><input type="date" id="rcDate" value="${date}" max="${today()}"></div>
+      <div class="receipt-done">
+        <div>
+          <div class="muted">Omzet</div><div class="stat-value">${rupiah(t.omzet)}</div>
+          <div class="muted mt">Transaksi</div><div class="stat-value">${t.count}</div>
+          <div class="muted mt">Uang tunai yang seharusnya ada di laci</div><div class="stat-value text-green">${rupiah(t.byMethod.Tunai || 0)}</div>
+          <div class="muted" style="font-size:12px">Belum termasuk modal awal laci.</div>
+        </div>
+        <div class="receipt-preview">${html}</div>
+      </div>
+      <div class="form-actions"><button class="btn" data-close>Tutup</button><button class="btn btn-primary" id="rcPrint">🧾 Cetak Rekap</button></div>`,
+    (root) => {
+      $('#rcDate', root).onchange = (e) => recapModal(e.target.value || today());
+      $('#rcPrint', root).onclick = () => printReceipt(html);
     });
   }
 
@@ -1878,6 +2271,18 @@
           </form>
         </div>
         <div class="card">
+          <h3>🧾 Kasir &amp; Struk</h3>
+          <form id="receipt" class="form-grid">
+            <div><label>Lebar kertas struk</label><select name="receiptWidth">
+              <option value="58" ${Number(s.receiptWidth) !== 80 ? 'selected' : ''}>58 mm</option><option value="80" ${Number(s.receiptWidth) === 80 ? 'selected' : ''}>80 mm</option></select></div>
+            <div><label>&nbsp;</label><label style="display:flex;gap:8px;align-items:center;color:var(--text);margin:0"><input type="checkbox" name="receiptLogo" ${s.receiptLogo ? 'checked' : ''} style="width:auto">Tampilkan logo di struk</label></div>
+            <div class="full"><label>Catatan kaki struk</label><textarea name="receiptFooter" rows="2">${esc(s.receiptFooter)}</textarea></div>
+            <div class="full"><label style="display:flex;gap:8px;align-items:center;color:var(--text)"><input type="checkbox" name="autoPrintReceipt" ${s.autoPrintReceipt ? 'checked' : ''} style="width:auto">Langsung buka jendela cetak setelah pembayaran</label></div>
+            <div class="full muted" style="font-size:12px">Saat mencetak, pilih printer thermal Anda dan atur <strong>margin: tidak ada</strong>. Ukuran kertas otomatis mengikuti lebar di atas.</div>
+            <div class="full form-actions"><button type="button" class="btn" id="testReceipt">Cetak Struk Uji</button><button class="btn btn-primary">Simpan</button></div>
+          </form>
+        </div>
+        <div class="card">
           <h3>🖨 Surat Tagihan</h3>
           <form id="letter" class="form-grid">
             <div><label>Kota (untuk tanggal surat)</label><input name="city" value="${esc(s.city)}" placeholder="mis. Bandung"></div>
@@ -1953,6 +2358,21 @@
       if (fd.ownerWa && !validPhone(normPhone(fd.ownerWa))) return toast('Nomor WhatsApp tidak valid.', 'error');
       Object.assign(s, { ownerWa: normPhone(fd.ownerWa), payInfo: fd.payInfo.trim(), waTemplate: fd.waTemplate.trim() || DEFAULT_WA_TEMPLATE });
       save(); render(); toast('Pengaturan WhatsApp disimpan');
+    };
+    $('#receipt').onsubmit = (e) => {
+      e.preventDefault();
+      const fd = Object.fromEntries(new FormData(e.target));
+      Object.assign(s, { receiptWidth: Number(fd.receiptWidth), receiptLogo: !!fd.receiptLogo, receiptFooter: fd.receiptFooter.trim(), autoPrintReceipt: !!fd.autoPrintReceipt });
+      save(); render(); toast('Pengaturan struk disimpan');
+    };
+    $('#testReceipt').onclick = () => {
+      const fd = Object.fromEntries(new FormData($('#receipt')));
+      const keep = { ...s };
+      Object.assign(s, { receiptWidth: Number(fd.receiptWidth), receiptLogo: !!fd.receiptLogo, receiptFooter: fd.receiptFooter.trim() });
+      const html = receiptHTML({ no: 'INV-UJI-0001', date: today(), time: '12:00', party: '', subtotal: 25000, discount: 0, total: 25000, method: 'Tunai',
+        cash: { received: 50000, change: 25000 }, items: [{ name: 'Contoh Barang A', qty: 2, price: 7500 }, { name: 'Contoh Barang B dengan nama panjang', qty: 1, price: 10000 }] });
+      Object.assign(s, keep);
+      printReceipt(html);
     };
     $('#letter').onsubmit = (e) => {
       e.preventDefault();
@@ -2030,6 +2450,8 @@
     ];
     items.forEach(([sku, name, category, unit, buyPrice, sellPrice, minStock]) =>
       state.products.push({ id: uid(), sku, name, category, unit, buyPrice, sellPrice, stock: 0, minStock }));
+    ['8991001000011', '8991001000028', '8991001000035', '8991001000042', '8991001000059', '8991001000066', '8991001000073', '8991001000080']
+      .forEach((b, i) => (state.products[i].barcode = b));
 
     const d = new Date();
     const dateAt = (monthsAgo, day) => {
@@ -2130,7 +2552,17 @@
   document.addEventListener('click', (e) => {
     if (e.target.closest('[data-close]') || e.target.id === 'modal') closeModal();
   });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#modal').hidden) closeModal(); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !$('#modal').hidden) {
+      closeModal();
+      if (currentPage() === 'kasir' && $('#posQ')) $('#posQ').focus();
+      return;
+    }
+    if (currentPage() !== 'kasir' || !$('#modal').hidden) return;
+    if (e.key === 'F2') { e.preventDefault(); $('#posQ').focus(); }
+    if (e.key === 'F4') { e.preventDefault(); const c = $('#posCash'); if (c) c.focus(); }
+    if (e.key === 'F9') { e.preventDefault(); const b = $('#posPay'); if (b && !b.disabled) b.click(); }
+  });
   $('#menuBtn').onclick = () => $('#sidebar').classList.toggle('open');
   window.addEventListener('hashchange', () => { closeModal(); render(); });
   $('#todayLabel').textContent = new Date().toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
