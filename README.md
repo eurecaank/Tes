@@ -15,6 +15,7 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 | **Kas & Keuangan** | Catat pemasukan/pengeluaran lain (gaji, sewa, listrik, dll.), filter per kategori/tanggal, export CSV |
 | **Piutang** | Tagihan ke pelanggan: sisa, jatuh tempo, umur piutang, rekap per pelanggan, terima pembayaran bertahap, piutang lain (kasbon, pinjaman, saldo awal) |
 | **Batas Kredit** | Batas piutang per pelanggan (atau batas default), info sisa limit langsung di form penjualan tempo, tolak atau beri peringatan jika terlampaui, opsi menolak tempo bagi pelanggan yang punya tagihan terlambat |
+| **Surat Tagihan** | Surat resmi A4 per pelanggan: kop surat, nomor surat otomatis, rincian tagihan, jumlah terbilang, info rekening, tanda tangan; 3 tingkat (Tagihan, Pengingat Kedua, Peringatan Terakhir) yang disarankan otomatis dari riwayat; cetak satuan atau massal; simpan sebagai PDF |
 | **Pengingat WhatsApp** | Ingatkan pelanggan per faktur atau massal (satu pesan per pelanggan berisi semua tagihannya), buku kontak WhatsApp, riwayat pengingat, ringkasan jatuh tempo harian ke WhatsApp pemilik, template pesan & info rekening bisa diatur |
 | **Utang** | Kewajiban ke pemasok/kreditur: sisa, jatuh tempo, umur utang, bayar bertahap, utang lain (pinjaman bank, saldo awal) |
 | **Laporan** | Laba rugi (pendapatan, HPP, laba kotor, beban, laba bersih), ringkasan arus kas, posisi keuangan (kas, piutang, persediaan, utang, ekuitas), barang terlaris |
@@ -32,6 +33,13 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 Aplikasi tidak mengirim pesan sendiri (tidak ada server). Saat Anda klik **📱 WA / Kirim**, WhatsApp (aplikasi atau WhatsApp Web) terbuka lewat tautan resmi `wa.me` dengan pesan yang sudah terisi; tinggal tekan **Kirim**. Nomor bisa ditulis `0812...`, `+62812...`, atau `812...` dan otomatis diubah ke format internasional.
 
 Kode yang bisa dipakai di template: `{nama}`, `{bisnis}`, `{rincian}`, `{total_sisa}`, `{no}`, `{jatuh_tempo}`, `{info_bayar}`, `{telepon}`.
+
+## Cara Cetak Surat Tagihan
+
+- Satu pelanggan: tombol **🖨** di Rekap per Pelanggan (halaman Piutang) atau **🖨 Surat Tagihan** di detail faktur. Pilih tagihan, jenis surat, batas waktu bayar, lalu lihat pratinjaunya.
+- Banyak pelanggan: **Piutang → 🖨 Surat Tagihan**; setiap pelanggan dicetak di halaman terpisah.
+- Untuk PDF, pilih tujuan cetak **Simpan sebagai PDF** di jendela cetak browser.
+- Isi kota, nama penanda tangan, jabatan, dan batas waktu default di **Pengaturan → Surat Tagihan**.
 
 ## Cara Kerja Batas Kredit
 

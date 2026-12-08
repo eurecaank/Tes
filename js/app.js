@@ -38,6 +38,10 @@
       defaultCreditLimit: 0, // 0 = tanpa batas
       creditMode: 'block', // 'block' = tolak, 'warn' = peringatan + konfirmasi
       blockOverdue: false, // tolak tempo baru jika pelanggan punya tagihan terlambat
+      city: '',
+      signName: '',
+      signTitle: 'Pemilik',
+      letterDays: 7, // batas waktu pembayaran di surat tagihan (hari)
       payInfo: '',
       waTemplate: DEFAULT_WA_TEMPLATE,
       incomeCategories: [CAT_SALE, 'Pendapatan Lain', 'Modal Masuk'],
@@ -50,6 +54,7 @@
     transactions: [],
     debts: [],
     contacts: {},
+    letters: [], // riwayat surat tagihan yang dicetak
     counters: { sale: 0, purchase: 0, receivable: 0, payable: 0 },
   };
 
@@ -67,6 +72,7 @@
     s.counters = Object.assign({}, DEFAULT_STATE.counters, s.counters);
     s.debts = s.debts || [];
     s.contacts = s.contacts || {};
+    s.letters = s.letters || [];
     s.settings = Object.assign(structuredClone(DEFAULT_STATE.settings), s.settings);
     ['sales', 'purchases'].forEach((k) => s[k].forEach((inv) => {
       if (Array.isArray(inv.payments)) return;
@@ -127,6 +133,15 @@
     a.click();
     URL.revokeObjectURL(a.href);
   }
+  /** Cetak potongan HTML saja (di luar jendela modal), mendukung banyak halaman. */
+  function printHTML(html) {
+    const root = $('#printRoot');
+    root.innerHTML = html;
+    const done = () => { root.innerHTML = ''; window.removeEventListener('afterprint', done); };
+    window.addEventListener('afterprint', done);
+    window.print();
+  }
+
   function toCSV(rows) {
     return rows.map((r) => r.map((c) => {
       const s = String(c ?? '');
@@ -219,7 +234,7 @@
     const c = state.contacts[k] || (state.contacts[k] = { name: name.trim(), phone: '' });
     if (value === '' || value === null || value === undefined) delete c.creditLimit;
     else c.creditLimit = Math.max(0, num(value));
-    if (!c.phone && c.creditLimit === undefined) delete state.contacts[k];
+    if (!c.phone && c.creditLimit === undefined && !c.address) delete state.contacts[k];
   }
   /** Batas efektif; null berarti tanpa batas. */
   function creditLimitOf(name) {
@@ -893,7 +908,7 @@
       ${paymentSection(inv, kind)}
       <div class="form-actions no-print"><button class="btn" data-close>Tutup</button><button class="btn btn-primary" id="printBtn">🖨 Cetak</button></div>`,
     (root) => {
-      $('#printBtn', root).onclick = () => window.print();
+      $('#printBtn', root).onclick = () => printHTML($('.print-area', root).outerHTML);
       bindPaymentSection(root, kind, inv, () => viewInvoice(kind, inv));
     });
   }
@@ -905,7 +920,7 @@
     return `<div class="card mt no-print" style="background:#f9fafb">
       <div class="toolbar"><h3 style="margin:0">Riwayat Pembayaran</h3><span class="spacer"></span>
         ${rem > 0 ? `<label style="margin:0">Jatuh tempo</label><input type="date" id="dueEdit" value="${esc(d.dueDate || '')}">
-        ${canWa ? '<button class="btn btn-sm btn-wa" id="waBtn">📱 Ingatkan via WA</button>' : ''}
+        ${canWa ? '<button class="btn btn-sm" id="letterBtn">🖨 Surat Tagihan</button><button class="btn btn-sm btn-wa" id="waBtn">📱 Ingatkan via WA</button>' : ''}
         <button class="btn btn-primary btn-sm" id="payBtn">+ Catat Pembayaran</button>` : ''}
       </div>
       ${canWa && lastReminder(d) ? `<div class="muted" style="font-size:12px;margin:-8px 0 10px">Sudah diingatkan ${d.reminders.length}× · terakhir ${fmtDate(lastReminder(d))}</div>` : ''}
@@ -921,6 +936,8 @@
     const payBtn = $('#payBtn', root);
     const waBtn = $('#waBtn', root);
     if (waBtn) waBtn.onclick = () => reminderModal(d.party, [d], refresh);
+    const letterBtn = $('#letterBtn', root);
+    if (letterBtn) letterBtn.onclick = () => letterModal(d.party, [d.id]);
     if (payBtn) payBtn.onclick = () => payForm(src, d, refresh);
     const due = $('#dueEdit', root);
     if (due) due.onchange = () => { d.dueDate = due.value; save(); toast('Jatuh tempo diperbarui'); };
@@ -1118,9 +1135,9 @@
         </div>
         <div class="card"><h3>Rekap per ${isRec ? 'Pelanggan' : 'Pemasok'}</h3>
           <div class="table-wrap"><table>
-            <thead><tr><th>${partyLabel}</th><th class="num">Dok.</th><th class="num">Sisa</th><th class="num">Terlambat</th>${isRec ? '<th>Batas Kredit</th>' : ''}</tr></thead>
-            <tbody>${parties.length ? parties.slice(0, 8).map(([k, r]) => `<tr><td>${esc(k)}</td><td class="num">${r.n}</td><td class="num">${rupiah(r.rem)}</td><td class="num ${r.late ? 'text-red' : 'muted'}">${r.late ? rupiah(r.late) : '-'}</td>${isRec ? `<td>${limitBar(r.rem, creditLimitOf(k))}</td>` : ''}</tr>`).join('')
-              : `<tr><td colspan="5" class="empty">Tidak ada ${isRec ? 'piutang' : 'utang'} berjalan 👍</td></tr>`}</tbody>
+            <thead><tr><th>${partyLabel}</th><th class="num">Dok.</th><th class="num">Sisa</th><th class="num">Terlambat</th>${isRec ? '<th>Batas Kredit</th><th></th>' : ''}</tr></thead>
+            <tbody>${parties.length ? parties.slice(0, 8).map(([k, r]) => `<tr><td>${esc(k)}</td><td class="num">${r.n}</td><td class="num">${rupiah(r.rem)}</td><td class="num ${r.late ? 'text-red' : 'muted'}">${r.late ? rupiah(r.late) : '-'}</td>${isRec ? `<td>${limitBar(r.rem, creditLimitOf(k))}</td><td><button class="btn btn-sm" data-letter="${esc(k)}" title="Cetak surat tagihan">🖨</button></td>` : ''}</tr>`).join('')
+              : `<tr><td colspan="6" class="empty">Tidak ada ${isRec ? 'piutang' : 'utang'} berjalan 👍</td></tr>`}</tbody>
           </table></div>
         </div>
       </div>
@@ -1130,7 +1147,7 @@
         <select id="sf"><option value="open">Belum lunas</option><option value="late">Jatuh tempo</option><option value="paid">Lunas</option><option value="">Semua</option></select>
         <select id="srcf"><option value="">Semua sumber</option><option value="inv">Dari ${isRec ? 'penjualan' : 'pembelian'}</option><option value="debt">Catatan manual</option></select>
         <span class="spacer"></span>
-        ${isRec ? '<button class="btn" id="contactsBtn">👥 Pelanggan &amp; Limit</button><button class="btn btn-wa" id="bulkWaBtn">📱 Kirim Pengingat WA</button>' : ''}
+        ${isRec ? '<button class="btn" id="contactsBtn">👥 Pelanggan &amp; Limit</button><button class="btn" id="bulkLetterBtn">🖨 Surat Tagihan</button><button class="btn btn-wa" id="bulkWaBtn">📱 Kirim Pengingat WA</button>' : ''}
         <button class="btn" id="exportBtn">⬇ Export CSV</button>
         <button class="btn btn-primary" id="addBtn">+ ${isRec ? 'Piutang' : 'Utang'} Lain</button>
       </div>
@@ -1170,6 +1187,8 @@
     if (isRec) {
       $('#contactsBtn').onclick = () => contactsModal();
       $('#bulkWaBtn').onclick = () => bulkReminderModal();
+      $('#bulkLetterBtn').onclick = () => bulkLetterModal();
+      $$('[data-letter]', el).forEach((b) => (b.onclick = () => letterModal(b.dataset.letter)));
     }
     $('#exportBtn').onclick = () => {
       const rows = [['No', 'Tanggal', partyLabel, 'Keterangan', 'Jatuh Tempo', 'Total', 'Dibayar', 'Sisa', 'Status']];
@@ -1357,6 +1376,235 @@
         save(); openWa(p, fd.text); closeModal();
       };
     });
+  }
+
+  // =========================================================
+  // SURAT TAGIHAN
+  // =========================================================
+  const LETTER_LEVELS = {
+    1: {
+      label: 'Surat Tagihan', perihal: 'Tagihan Pembayaran',
+      open: (c) => `Bersama surat ini kami sampaikan rincian tagihan atas transaksi ${c.nama} dengan ${c.bisnis} yang hingga tanggal ${c.tanggal} belum kami terima pelunasannya, dengan rincian sebagai berikut:`,
+      close: '',
+    },
+    2: {
+      label: 'Pengingat Kedua', perihal: 'Pengingat Kedua Tagihan Pembayaran',
+      open: (c) => `Menindaklanjuti tagihan yang telah kami sampaikan sebelumnya, kami mencatat bahwa hingga tanggal ${c.tanggal} masih terdapat kewajiban pembayaran ${c.nama} kepada ${c.bisnis} yang belum diselesaikan, dengan rincian sebagai berikut:`,
+      close: '',
+    },
+    3: {
+      label: 'Peringatan Terakhir', perihal: 'Peringatan Terakhir Pelunasan Tagihan',
+      open: (c) => `Meskipun kami telah beberapa kali menyampaikan pemberitahuan, hingga tanggal ${c.tanggal} kewajiban pembayaran ${c.nama} kepada ${c.bisnis} berikut belum juga diselesaikan:`,
+      close: 'Apabila hingga batas waktu tersebut belum ada pelunasan atau konfirmasi, dengan berat hati kami akan menghentikan sementara fasilitas pembelian secara tempo sampai seluruh kewajiban diselesaikan.',
+    },
+  };
+  const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
+  const longDate = (d) => new Date(d + 'T00:00:00').toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
+
+  /** Angka ke kata (Bahasa Indonesia), untuk "terbilang". */
+  function terbilang(n) {
+    n = Math.floor(Math.abs(n));
+    const w = ['', 'satu', 'dua', 'tiga', 'empat', 'lima', 'enam', 'tujuh', 'delapan', 'sembilan', 'sepuluh', 'sebelas'];
+    const f = (x) => {
+      if (x < 12) return w[x];
+      if (x < 20) return f(x - 10) + ' belas';
+      if (x < 100) return f(Math.floor(x / 10)) + ' puluh ' + f(x % 10);
+      if (x < 200) return 'seratus ' + f(x - 100);
+      if (x < 1000) return f(Math.floor(x / 100)) + ' ratus ' + f(x % 100);
+      if (x < 2000) return 'seribu ' + f(x - 1000);
+      if (x < 1e6) return f(Math.floor(x / 1000)) + ' ribu ' + f(x % 1000);
+      if (x < 1e9) return f(Math.floor(x / 1e6)) + ' juta ' + f(x % 1e6);
+      if (x < 1e12) return f(Math.floor(x / 1e9)) + ' miliar ' + f(x % 1e9);
+      return f(Math.floor(x / 1e12)) + ' triliun ' + f(x % 1e12);
+    };
+    const r = n === 0 ? 'nol' : f(n).replace(/\s+/g, ' ').trim();
+    return r.charAt(0).toUpperCase() + r.slice(1) + ' rupiah';
+  }
+
+  const addressOf = (name) => (state.contacts[contactKey(name)] || {}).address || '';
+  function setAddress(name, address) {
+    const k = contactKey(name);
+    if (!k) return;
+    const c = state.contacts[k] || (state.contacts[k] = { name: name.trim(), phone: '' });
+    c.address = address.trim();
+    if (!c.phone && c.creditLimit === undefined && !c.address) delete state.contacts[k];
+  }
+  const lettersOf = (name) => state.letters.filter((l) => contactKey(l.party) === contactKey(name));
+  /** Tingkat surat yang disarankan: naik satu dari surat terakhir (maks. 3) jika masih ada tagihan terlambat. */
+  function suggestedLevel(name) {
+    const prev = lettersOf(name);
+    if (!prev.length) return 1;
+    return Math.min(3, prev[prev.length - 1].level + 1);
+  }
+  function nextLetterNo(date, offset = 0) {
+    const y = date.slice(0, 4);
+    const n = (state.counters['letter-' + y] || 0) + 1 + offset;
+    return `${pad(n, 3)}/ST/${ROMAN[Number(date.slice(5, 7)) - 1]}/${y}`;
+  }
+  function takeLetterNo(date) {
+    const no = nextLetterNo(date);
+    const key = 'letter-' + date.slice(0, 4);
+    state.counters[key] = (state.counters[key] || 0) + 1;
+    return no;
+  }
+
+  /** HTML satu surat tagihan (siap cetak A4). */
+  function letterHTML(o) {
+    const s = state.settings;
+    const lv = LETTER_LEVELS[o.level] || LETTER_LEVELS[1];
+    const docs = o.docs.slice().sort((a, b) => (a.dueDate || a.date).localeCompare(b.dueDate || b.date));
+    const total = docs.reduce((a, d) => a + remainingOf(d), 0);
+    const ctx = { nama: esc(o.party), bisnis: esc(s.name), tanggal: longDate(o.date) };
+    return `<div class="letter">
+      <div class="letter-head">
+        <div class="letter-logo">${esc((s.name || 'B').split(/\s+/).map((x) => x[0]).join('').slice(0, 2).toUpperCase())}</div>
+        <div><div class="letter-biz">${esc(s.name)}</div>
+          <div>${esc(s.address)}${s.phone ? (s.address ? ' · ' : '') + 'Telp/WA ' + esc(s.phone) : ''}</div></div>
+      </div>
+      <div class="letter-date">${esc(s.city || '')}${s.city ? ', ' : ''}${longDate(o.date)}</div>
+      <table class="letter-meta">
+        <tr><td>Nomor</td><td>: ${esc(o.no)}</td></tr>
+        <tr><td>Lampiran</td><td>: -</td></tr>
+        <tr><td>Perihal</td><td>: <strong>${lv.perihal}</strong></td></tr>
+      </table>
+      <p>Kepada Yth.<br><strong>${esc(o.party)}</strong><br>${o.address ? esc(o.address).replace(/\n/g, '<br>') + '<br>' : ''}di tempat</p>
+      <p>Dengan hormat,</p>
+      <p>${lv.open(ctx)}</p>
+      <table class="letter-table">
+        <thead><tr><th>No.</th><th>No. Dokumen</th><th>Tanggal</th><th>Jatuh Tempo</th><th class="num">Total</th><th class="num">Dibayar</th><th class="num">Sisa</th><th>Keterangan</th></tr></thead>
+        <tbody>${docs.map((d, i) => {
+          const late = d.dueDate ? daysBetween(d.dueDate, o.date) : 0;
+          return `<tr><td>${i + 1}</td><td>${esc(d.no)}</td><td>${fmtDate(d.date)}</td><td>${d.dueDate ? fmtDate(d.dueDate) : '-'}</td>
+            <td class="num">${rupiah(d.total)}</td><td class="num">${rupiah(paidOf(d))}</td><td class="num">${rupiah(remainingOf(d))}</td>
+            <td>${late > 0 ? 'Terlambat ' + late + ' hari' : late === 0 && d.dueDate ? 'Jatuh tempo hari ini' : d.dueDate ? 'Belum jatuh tempo' : '-'}</td></tr>`;
+        }).join('')}</tbody>
+        <tfoot><tr><td colspan="6"><strong>Total yang harus dibayar</strong></td><td class="num"><strong>${rupiah(total)}</strong></td><td></td></tr></tfoot>
+      </table>
+      <p class="letter-words">Terbilang: <em>${terbilang(total)}</em></p>
+      <p>Kami mohon agar pembayaran sebesar <strong>${rupiah(total)}</strong> dapat diselesaikan paling lambat tanggal <strong>${longDate(o.deadline)}</strong>.
+        ${lv.close}</p>
+      ${s.payInfo ? `<p>Pembayaran dapat dilakukan melalui:<br><strong>${esc(s.payInfo).replace(/\n/g, '<br>')}</strong></p>` : ''}
+      ${o.note ? `<p>${esc(o.note).replace(/\n/g, '<br>')}</p>` : ''}
+      <p>Apabila pembayaran telah dilakukan, mohon abaikan surat ini dan kirimkan bukti pembayaran kepada kami${s.phone ? ' melalui ' + esc(s.phone) : ''}.
+        Atas perhatian dan kerja samanya, kami ucapkan terima kasih.</p>
+      <div class="letter-sign">
+        <div>Hormat kami,<br>${esc(s.name)}</div>
+        <div class="letter-sign-space"></div>
+        <div><strong><u>${esc(s.signName) || '&nbsp;'.repeat(40)}</u></strong><br>${esc(s.signTitle || '')}</div>
+      </div>
+    </div>`;
+  }
+
+  function logLetter(o, total) {
+    state.letters.push({ id: uid(), no: o.no, date: o.date, party: o.party, level: o.level, docIds: o.docs.map((d) => d.id), total });
+  }
+
+  /** Susun surat tagihan untuk satu pelanggan, dengan pratinjau langsung. */
+  function letterModal(party, preselect) {
+    const docs = partyDocs(party);
+    if (!docs.length) return toast('Tidak ada tagihan berjalan untuk ' + party + '.', 'error');
+    const t = today();
+    const sel = new Set(preselect && preselect.length ? preselect : docs.map((d) => d.id));
+    const prev = lettersOf(party);
+    openModal('Surat Tagihan — ' + party, `
+      <div class="letter-compose">
+        <form id="lf" class="form-grid">
+          <div class="full"><label>Tagihan yang dicantumkan</label>
+            <div class="doc-checks">${docs.map((d) => `<label><input type="checkbox" name="doc" value="${d.id}" ${sel.has(d.id) ? 'checked' : ''}>
+              <span><strong>${esc(d.no)}</strong> · sisa ${rupiah(remainingOf(d))}${d.dueDate ? ' · ' + dueText(d) : ''}</span></label>`).join('')}</div></div>
+          <div><label>Jenis Surat</label><select name="level">${Object.entries(LETTER_LEVELS).map(([k, v]) => `<option value="${k}" ${Number(k) === suggestedLevel(party) ? 'selected' : ''}>${v.label}</option>`).join('')}</select></div>
+          <div><label>Tanggal Surat</label><input name="date" type="date" value="${t}" required></div>
+          <div><label>Bayar Paling Lambat</label><input name="deadline" type="date" value="${addDays(t, num(state.settings.letterDays) || 7)}" required></div>
+          <div><label>Nomor Surat</label><input value="${esc(nextLetterNo(t))}" disabled title="Nomor diberikan otomatis saat dicetak"></div>
+          <div class="full"><label>Alamat ${esc(party)} (disimpan untuk surat berikutnya)</label><textarea name="address" rows="2" placeholder="opsional">${esc(addressOf(party))}</textarea></div>
+          <div class="full"><label>Catatan tambahan</label><textarea name="note" rows="2" placeholder="opsional, mis. kesediaan dicicil"></textarea></div>
+          ${prev.length ? `<div class="full muted" style="font-size:12px">Surat sebelumnya: ${prev.slice(-3).map((l) => `${esc(l.no)} (${LETTER_LEVELS[l.level].label}, ${fmtDate(l.date)})`).join('; ')}</div>` : ''}
+          ${!state.settings.signName ? '<div class="full muted" style="font-size:12px">💡 Nama penanda tangan & kota bisa diisi di Pengaturan → Surat Tagihan.</div>' : ''}
+          <div class="full form-actions"><button type="button" class="btn" data-close>Tutup</button><button class="btn btn-primary">🖨 Cetak / Simpan PDF</button></div>
+        </form>
+        <div class="letter-preview"><div class="letter-paper" id="lpreview"></div></div>
+      </div>`, (root) => {
+      const read = () => {
+        const f = $('#lf', root);
+        const ids = $$('[name=doc]:checked', f).map((x) => x.value);
+        return {
+          party, address: $('[name=address]', f).value.trim(), docs: docs.filter((d) => ids.includes(d.id)),
+          level: Number($('[name=level]', f).value), date: $('[name=date]', f).value || t,
+          deadline: $('[name=deadline]', f).value || t, note: $('[name=note]', f).value.trim(),
+        };
+      };
+      const preview = () => {
+        const o = read();
+        o.no = nextLetterNo(o.date);
+        $('[disabled]', root).value = o.no;
+        $('#lpreview', root).innerHTML = o.docs.length ? letterHTML(o) : '<div class="empty">Pilih minimal satu tagihan.</div>';
+      };
+      preview();
+      $('#lf', root).addEventListener('input', preview);
+      $('#lf', root).onsubmit = (e) => {
+        e.preventDefault();
+        const o = read();
+        if (!o.docs.length) return toast('Pilih minimal satu tagihan.', 'error');
+        setAddress(party, o.address);
+        o.no = takeLetterNo(o.date);
+        logLetter(o, o.docs.reduce((a, d) => a + remainingOf(d), 0));
+        save();
+        printHTML(letterHTML(o));
+        toast('Surat ' + o.no + ' dibuat');
+        closeModal(); render();
+      };
+    }, true);
+  }
+
+  /** Cetak surat tagihan untuk banyak pelanggan sekaligus (satu surat per halaman). */
+  function bulkLetterModal(filter = 'late') {
+    const t = today();
+    const groups = {};
+    openDocs('receivable').forEach(({ d }) => {
+      if (filter === 'late' && !(d.dueDate && d.dueDate < t)) return;
+      const k = contactKey(d.party) || '(tanpa nama)';
+      (groups[k] = groups[k] || { party: d.party, docs: [] }).docs.push(d);
+    });
+    const list = Object.values(groups).sort((a, b) => b.docs.reduce((x, d) => x + remainingOf(d), 0) - a.docs.reduce((x, d) => x + remainingOf(d), 0));
+    openModal('Cetak Surat Tagihan Massal', `
+      <div class="toolbar">
+        <label style="margin:0">Tagihan</label>
+        <select id="blFilter"><option value="late">Hanya yang sudah jatuh tempo</option><option value="all">Semua yang belum lunas</option></select>
+        <span class="spacer"></span>
+        <label style="margin:0">Bayar paling lambat</label><input type="date" id="blDeadline" value="${addDays(t, num(state.settings.letterDays) || 7)}">
+      </div>
+      <p class="muted" style="margin-top:0">Satu surat per pelanggan, masing-masing di halaman terpisah. Jenis surat disarankan otomatis dari riwayat surat sebelumnya dan bisa diubah.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th><input type="checkbox" id="blAll" checked style="width:auto"></th><th>Pelanggan</th><th class="num">Tagihan</th><th class="num">Total Sisa</th><th>Surat Terakhir</th><th>Jenis Surat</th></tr></thead>
+        <tbody>${list.length ? list.map((g, i) => {
+          const last = lettersOf(g.party).slice(-1)[0];
+          return `<tr data-i="${i}"><td><input type="checkbox" class="blPick" checked style="width:auto"></td><td><strong>${esc(g.party)}</strong></td>
+            <td class="num">${g.docs.length}</td><td class="num">${rupiah(g.docs.reduce((a, d) => a + remainingOf(d), 0))}</td>
+            <td>${last ? `${fmtDate(last.date)} <span class="muted">(${LETTER_LEVELS[last.level].label})</span>` : '<span class="muted">belum pernah</span>'}</td>
+            <td><select class="blLevel" style="width:auto">${Object.entries(LETTER_LEVELS).map(([k, v]) => `<option value="${k}" ${Number(k) === suggestedLevel(g.party) ? 'selected' : ''}>${v.label}</option>`).join('')}</select></td></tr>`;
+        }).join('') : '<tr><td colspan="6" class="empty">Tidak ada tagihan untuk dicetak 👍</td></tr>'}</tbody>
+      </table></div>
+      <div class="form-actions"><button class="btn" data-close>Tutup</button><button class="btn btn-primary" id="blPrint" ${list.length ? '' : 'disabled'}>🖨 Cetak Surat Terpilih</button></div>`, (root) => {
+      $('#blFilter', root).value = filter;
+      $('#blFilter', root).onchange = (e) => bulkLetterModal(e.target.value);
+      $('#blAll', root).onchange = (e) => $$('.blPick', root).forEach((c) => (c.checked = e.target.checked));
+      $('#blPrint', root).onclick = () => {
+        const picked = $$('tbody tr[data-i]', root).filter((tr) => $('.blPick', tr).checked);
+        if (!picked.length) return toast('Pilih minimal satu pelanggan.', 'error');
+        const deadline = $('#blDeadline', root).value || addDays(t, 7);
+        const html = picked.map((tr) => {
+          const g = list[Number(tr.dataset.i)];
+          const o = { party: g.party, address: addressOf(g.party), docs: g.docs, level: Number($('.blLevel', tr).value), date: t, deadline, note: '' };
+          o.no = takeLetterNo(t);
+          logLetter(o, g.docs.reduce((a, d) => a + remainingOf(d), 0));
+          return letterHTML(o);
+        }).join('');
+        save();
+        printHTML(html);
+        toast(picked.length + ' surat tagihan dibuat');
+        closeModal(); render();
+      };
+    }, true);
   }
 
   function debtForm(kind, d) {
@@ -1547,6 +1795,17 @@
           </form>
         </div>
         <div class="card">
+          <h3>🖨 Surat Tagihan</h3>
+          <form id="letter" class="form-grid">
+            <div><label>Kota (untuk tanggal surat)</label><input name="city" value="${esc(s.city)}" placeholder="mis. Bandung"></div>
+            <div><label>Batas waktu bayar (hari)</label><input name="letterDays" type="number" min="1" value="${num(s.letterDays) || 7}"></div>
+            <div><label>Nama penanda tangan</label><input name="signName" value="${esc(s.signName)}"></div>
+            <div><label>Jabatan</label><input name="signTitle" value="${esc(s.signTitle)}" placeholder="mis. Pemilik"></div>
+            <div class="full muted" style="font-size:12px">Kop surat memakai nama, alamat, dan telepon dari Profil Bisnis. Info rekening diambil dari pengaturan WhatsApp. Nomor surat otomatis: 001/ST/bulan romawi/tahun.</div>
+            <div class="full form-actions"><button class="btn btn-primary">Simpan</button></div>
+          </form>
+        </div>
+        <div class="card">
           <h3>💳 Kebijakan Kredit Pelanggan</h3>
           <form id="credit" class="form-grid">
             <div class="full"><label>Batas kredit default untuk pelanggan (Rp)</label><input name="defaultCreditLimit" type="number" min="0" step="any" value="${num(s.defaultCreditLimit) || ''}" placeholder="kosong / 0 = tanpa batas">
@@ -1609,6 +1868,12 @@
       Object.assign(s, { ownerWa: normPhone(fd.ownerWa), payInfo: fd.payInfo.trim(), waTemplate: fd.waTemplate.trim() || DEFAULT_WA_TEMPLATE });
       save(); render(); toast('Pengaturan WhatsApp disimpan');
     };
+    $('#letter').onsubmit = (e) => {
+      e.preventDefault();
+      const fd = Object.fromEntries(new FormData(e.target));
+      Object.assign(s, { city: fd.city.trim(), signName: fd.signName.trim(), signTitle: fd.signTitle.trim(), letterDays: Math.max(1, num(fd.letterDays) || 7) });
+      save(); render(); toast('Pengaturan surat disimpan');
+    };
     $('#credit').onsubmit = (e) => {
       e.preventDefault();
       const fd = Object.fromEntries(new FormData(e.target));
@@ -1658,6 +1923,11 @@
     state.settings.payInfo = 'BCA 1234567890 a.n. Toko Sumber Rejeki';
     [['Warung Maju', '081211112222'], ['Warung Berkah', '081333334444'], ['Pak Rahmat', '085655556666'], ['Bu Siti', '081277778888']]
       .forEach(([n, p]) => setPhone(n, p));
+    state.settings.city = 'Bandung';
+    state.settings.signName = 'Hendra Wijaya';
+    state.settings.signTitle = 'Pemilik';
+    setAddress('Warung Berkah', 'Jl. Cihampelas No. 45\nBandung 40131');
+    setAddress('Warung Maju', 'Jl. Dago No. 12, Bandung');
     setCreditLimit('Warung Maju', 2500000);
     setCreditLimit('Warung Berkah', 1000000);
     setCreditLimit('Bu Siti', 0);
