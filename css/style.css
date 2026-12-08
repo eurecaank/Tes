@@ -123,6 +123,7 @@ td.actions .btn { margin-left: 4px; }
 .badge-red { background: #fee2e2; color: #991b1b; }
 .badge-yellow { background: #fef3c7; color: #92400e; }
 .badge-blue { background: #dbeafe; color: #1e40af; }
+.badge-gray { background: #f3f4f6; color: #4b5563; }
 .text-green { color: var(--success); }
 .text-red { color: var(--danger); }
 .muted { color: var(--muted); }
@@ -290,3 +291,8 @@ td.actions .btn { margin-left: 4px; }
   .print-area .table-wrap { border: none; }
   #printRoot .receipt { box-shadow: none; }
 }
+
+/* Retur */
+label.check { display: flex; gap: 8px; align-items: center; color: var(--text); font-weight: 500; }
+label.check input { width: auto; }
+input.rqty.text-red { border-color: #ef4444; }

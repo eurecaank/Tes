@@ -9,12 +9,14 @@
   const STORAGE_KEY = 'manajemen-bisnis-v1';
   const CAT_PURCHASE = 'Pembelian Barang';
   const CAT_SALE = 'Penjualan';
+  const CAT_SALE_RET = 'Retur Penjualan'; // uang dikembalikan ke pelanggan
+  const CAT_PURCH_RET = 'Retur Pembelian'; // uang dikembalikan pemasok
   // Kategori sistem untuk piutang/utang di luar faktur (tidak masuk laba rugi)
   const DEBT_CAT = {
     receivable: { open: 'Pinjaman Diberikan', pay: 'Penerimaan Piutang' },
     payable: { open: 'Pinjaman Diterima', pay: 'Pembayaran Utang' },
   };
-  const NON_PL = new Set([CAT_SALE, CAT_PURCHASE, 'Modal Masuk', 'Prive / Tarik Modal',
+  const NON_PL = new Set([CAT_SALE, CAT_PURCHASE, CAT_SALE_RET, CAT_PURCH_RET, 'Modal Masuk', 'Prive / Tarik Modal',
     DEBT_CAT.receivable.open, DEBT_CAT.receivable.pay, DEBT_CAT.payable.open, DEBT_CAT.payable.pay]);
 
   const DEFAULT_WA_TEMPLATE = [
@@ -56,6 +58,7 @@
     },
     warehouses: [{ id: 'main', name: 'Gudang Utama', code: 'UTM', address: '', isDefault: true }],
     transfers: [],
+    returns: [], // retur penjualan & pembelian
     products: [],
     movements: [],
     sales: [],
@@ -85,6 +88,7 @@
     // Multi-gudang: data lama dipindahkan ke "Gudang Utama"
     if (!Array.isArray(s.warehouses) || !s.warehouses.length) s.warehouses = structuredClone(DEFAULT_STATE.warehouses);
     s.transfers = s.transfers || [];
+    s.returns = s.returns || [];
     const defWh = (s.warehouses.find((w) => w.isDefault && !w.deleted) || s.warehouses[0]).id;
     s.products.forEach((p) => {
       if (!p.stocks) p.stocks = { [defWh]: p.stock || 0 };
@@ -271,7 +275,8 @@
   // Dokumen = faktur penjualan (piutang), faktur pembelian (utang), atau catatan manual (state.debts).
   // src: 'sale' | 'purchase' | 'debt'
   const paidOf = (d) => round2((d.payments || []).reduce((a, p) => a + p.amount, 0));
-  const remainingOf = (d) => Math.max(0, round2(d.total - paidOf(d)));
+  // d.returned = nilai retur yang memotong faktur (lihat bagian RETUR)
+  const remainingOf = (d) => Math.max(0, round2(d.total - (d.returned || 0) - paidOf(d)));
   const kindOfSrc = (src, d) => (src === 'sale' ? 'receivable' : src === 'purchase' ? 'payable' : d.kind);
 
   function statusOf(d) {
@@ -417,8 +422,13 @@
   function profitLoss(from, to) {
     const inRange = (d) => (!from || d >= from) && (!to || d <= to);
     const sales = state.sales.filter((s) => inRange(s.date));
-    const revenue = sales.reduce((s, x) => s + x.total, 0);
-    const cogs = sales.reduce((s, x) => s + x.items.reduce((a, i) => a + i.cost * i.qty, 0), 0);
+    const grossSales = sales.reduce((s, x) => s + x.total, 0);
+    // Retur penjualan mengurangi pendapatan; barang yang kembali ke stok mengurangi HPP
+    const rets = state.returns.filter((r) => r.kind === 'sale' && inRange(r.date));
+    const salesReturns = rets.reduce((a, r) => a + r.total, 0);
+    const revenue = grossSales - salesReturns;
+    const cogs = sales.reduce((s, x) => s + x.items.reduce((a, i) => a + i.cost * i.qty, 0), 0)
+      - rets.filter((r) => r.restock).reduce((a, r) => a + r.items.reduce((b, i) => b + i.cost * i.qty, 0), 0);
     const txs = state.transactions.filter((t) => inRange(t.date));
     const otherIncome = {};
     const expenses = {};
@@ -435,7 +445,7 @@
     const gross = revenue - cogs;
     const cashIn = txs.filter((t) => t.type === 'income').reduce((a, t) => a + t.amount, 0);
     const cashOut = txs.filter((t) => t.type === 'expense').reduce((a, t) => a + t.amount, 0);
-    return { revenue, cogs, gross, otherIncome, totalOther, expenses, totalExp, net: gross + totalOther - totalExp, salesCount: sales.length, cashIn, cashOut };
+    return { grossSales, salesReturns, revenue, cogs, gross, otherIncome, totalOther, expenses, totalExp, net: gross + totalOther - totalExp, salesCount: sales.length, cashIn, cashOut };
   }
 
   // ---------- Router ----------
@@ -448,6 +458,7 @@
     kasir: { title: 'Kasir (POS)', render: renderPOS },
     penjualan: { title: 'Penjualan', render: renderSales },
     pembelian: { title: 'Pembelian', render: renderPurchases },
+    retur: { title: 'Retur Penjualan & Pembelian', render: renderReturns },
     keuangan: { title: 'Kas & Keuangan', render: renderFinance },
     piutang: { title: 'Piutang (Tagihan ke Pelanggan)', render: (el) => renderDebts(el, 'receivable') },
     utang: { title: 'Utang (Kewajiban ke Pemasok)', render: (el) => renderDebts(el, 'payable') },
@@ -735,7 +746,7 @@
         <thead><tr><th>Tanggal</th><th>Barang</th>${multiWh() ? '<th>Gudang</th>' : ''}<th>Jenis</th><th class="num">Jumlah</th><th>Referensi</th><th>Keterangan</th></tr></thead>
         <tbody id="rows"></tbody>
       </table></div>`;
-    const labels = { in: ['Masuk', 'badge-green'], out: ['Keluar', 'badge-red'], 'adj-in': ['Penyesuaian +', 'badge-blue'], 'adj-out': ['Penyesuaian −', 'badge-yellow'], 'trf-in': ['Transfer masuk', 'badge-blue'], 'trf-out': ['Transfer keluar', 'badge-yellow'] };
+    const labels = { in: ['Masuk', 'badge-green'], out: ['Keluar', 'badge-red'], 'adj-in': ['Penyesuaian +', 'badge-blue'], 'adj-out': ['Penyesuaian −', 'badge-yellow'], 'trf-in': ['Transfer masuk', 'badge-blue'], 'trf-out': ['Transfer keluar', 'badge-yellow'], 'ret-in': ['Retur penjualan', 'badge-blue'], 'ret-out': ['Retur pembelian', 'badge-yellow'] };
     const draw = () => {
       const pf = $('#pf').value, tf = $('#tf').value, from = $('#from').value, to = $('#to').value, wf = $('#wf') ? $('#wf').value : '';
       const list = state.movements.filter((m) =>
@@ -1074,12 +1085,12 @@
     const draw = () => {
       const rows = filtered();
       $('#rows').innerHTML = rows.length ? rows.map((s) => {
-        const profit = isSale ? s.total - s.items.reduce((a, i) => a + i.cost * i.qty, 0) : 0;
+        const profit = isSale ? invoiceProfit(s) : 0;
         return `<tr><td><strong>${esc(s.no)}</strong></td><td>${fmtDate(s.date)}</td><td>${esc(s.party) || '<span class="muted">Umum</span>'}</td>
           <td class="num">${s.items.length}</td><td class="num">${rupiah(s.total)}</td>
           ${isSale ? `<td class="num ${profit < 0 ? 'text-red' : 'text-green'}">${rupiah(profit)}</td>` : ''}
           <td class="num">${remainingOf(s) > 0 ? rupiah(remainingOf(s)) : '<span class="muted">-</span>'}</td>
-          <td><span class="badge ${statusOf(s)[1]}">${statusOf(s)[0]}</span>${s.dueDate && remainingOf(s) > 0 ? `<div class="muted" style="font-size:11px">tempo ${fmtDate(s.dueDate)}</div>` : ''}</td>
+          <td><span class="badge ${statusOf(s)[1]}">${statusOf(s)[0]}</span>${s.returned ? ` <span class="badge badge-gray" title="Retur ${rupiah(s.returned)}">↩ retur</span>` : ''}${s.dueDate && remainingOf(s) > 0 ? `<div class="muted" style="font-size:11px">tempo ${fmtDate(s.dueDate)}</div>` : ''}</td>
           <td class="actions"><button class="btn btn-sm" data-view="${s.id}">Lihat</button><button class="btn btn-sm" data-del="${s.id}">Hapus</button></td></tr>`;
       }).join('') : `<tr><td colspan="9" class="empty">Belum ada data ${isSale ? 'penjualan' : 'pembelian'}.</td></tr>`;
     };
@@ -1337,7 +1348,8 @@
           <div><span>Subtotal</span><span>${rupiah(inv.subtotal)}</span></div>
           ${inv.discount ? `<div><span>Diskon</span><span>− ${rupiah(inv.discount)}</span></div>` : ''}
           <div class="grand"><span>Total</span><span>${rupiah(inv.total)}</span></div>
-          <div><span>Sudah dibayar</span><span>${rupiah(paidOf(inv))}</span></div>
+          ${inv.returned ? `<div><span>Retur (${returnsOf(inv).map((r) => esc(r.no)).join(', ')})</span><span>− ${rupiah(inv.returned)}</span></div>` : ''}
+          <div><span>Sudah dibayar${paidOf(inv) !== inv.payments.filter((p) => p.amount > 0).reduce((a, p) => a + p.amount, 0) ? ' (bersih)' : ''}</span><span>${rupiah(paidOf(inv))}</span></div>
           ${remainingOf(inv) > 0 ? `<div><strong>Sisa tagihan</strong><strong class="text-red">${rupiah(remainingOf(inv))}</strong></div>` : '<div><span>Status</span><span class="badge badge-green">LUNAS</span></div>'}
           ${inv.dueDate && remainingOf(inv) > 0 ? `<div><span>Jatuh tempo</span><span>${fmtDate(inv.dueDate)}</span></div>` : ''}
         </div>
@@ -1345,10 +1357,11 @@
         ${isSale ? '<p style="text-align:center" class="muted">Terima kasih atas pembelian Anda!</p>' : ''}
       </div>
       ${paymentSection(inv, kind)}
-      <div class="form-actions no-print"><button class="btn" data-close>Tutup</button>${isSale ? '<button class="btn" id="receiptBtn">🧾 Cetak Struk</button>' : ''}<button class="btn btn-primary" id="printBtn">🖨 Cetak Faktur</button></div>`,
+      <div class="form-actions no-print"><button class="btn" data-close>Tutup</button>${returnableLines(inv).length ? '<button class="btn" id="returnBtn">↩ Retur</button>' : ''}${isSale ? '<button class="btn" id="receiptBtn">🧾 Cetak Struk</button>' : ''}<button class="btn btn-primary" id="printBtn">🖨 Cetak Faktur</button></div>`,
     (root) => {
       $('#printBtn', root).onclick = () => printHTML($('.print-area', root).outerHTML);
       if ($('#receiptBtn', root)) $('#receiptBtn', root).onclick = () => printReceipt(receiptHTML(inv, true));
+      if ($('#returnBtn', root)) $('#returnBtn', root).onclick = () => returnForm(kind, inv);
       bindPaymentSection(root, kind, inv, () => viewInvoice(kind, inv));
     });
   }
@@ -1367,7 +1380,7 @@
       ${d.payments.length ? `<div class="table-wrap"><table>
         <thead><tr><th>Tanggal</th><th>Metode</th><th>Keterangan</th><th class="num">Jumlah</th><th></th></tr></thead>
         <tbody>${d.payments.map((p) => `<tr><td>${fmtDate(p.date)}</td><td>${esc(p.method) || '-'}</td><td>${esc(p.note)}</td>
-          <td class="num">${rupiah(p.amount)}</td><td class="actions"><button class="btn btn-sm" data-delpay="${p.id}">Hapus</button></td></tr>`).join('')}</tbody>
+          <td class="num">${rupiah(p.amount)}</td><td class="actions">${p.returnId ? '<span class="muted" title="Dihapus lewat menu Retur">retur</span>' : `<button class="btn btn-sm" data-delpay="${p.id}">Hapus</button>`}</td></tr>`).join('')}</tbody>
       </table></div>` : '<div class="empty">Belum ada pembayaran.</div>'}
     </div>`;
   }
@@ -1416,6 +1429,7 @@
   function deleteInvoice(kind, inv) {
     const isSale = kind === 'sale';
     const wh = inv.warehouseId || defaultWh();
+    if (returnsOf(inv).length) return toast(`Hapus dulu retur atas ${inv.no} (${returnsOf(inv).map((r) => r.no).join(', ')}).`, 'error');
     if (!isSale) {
       for (const i of inv.items) {
         const p = product(i.productId);
@@ -1432,6 +1446,276 @@
     if (isSale) state.sales = state.sales.filter((s) => s.id !== inv.id);
     else state.purchases = state.purchases.filter((s) => s.id !== inv.id);
     save(); render(); toast(inv.no + ' dihapus');
+  }
+
+  // =========================================================
+  // RETUR PENJUALAN & PEMBELIAN
+  // =========================================================
+  // Retur selalu merujuk ke faktur. Nilainya (setelah diskon faktur, proporsional) lebih dulu memotong
+  // sisa tagihan faktur (inv.returned); kelebihannya dikembalikan sebagai uang — dicatat sebagai
+  // pembayaran negatif pada faktur + transaksi kas (kategori Retur Penjualan/Pembelian, di luar laba rugi).
+  const returnsOf = (inv) => state.returns.filter((r) => r.invoiceId === inv.id);
+  const invoiceOf = (r) => (r.kind === 'sale' ? state.sales : state.purchases).find((x) => x.id === r.invoiceId);
+  const returnedQty = (inv, line) => round2(returnsOf(inv).reduce((a, r) => a + r.items.filter((i) => i.line === line).reduce((b, i) => b + i.qty, 0), 0));
+  const returnableLines = (inv) => inv.items.map((it, line) => ({ it, line, left: round2(it.qty - returnedQty(inv, line)) })).filter((x) => x.left > 0);
+  const discFactor = (inv) => (inv.subtotal > 0 ? inv.total / inv.subtotal : 1);
+  /** Laba kotor faktur setelah retur. */
+  function invoiceProfit(s) {
+    let profit = s.total - s.items.reduce((a, i) => a + i.cost * i.qty, 0);
+    returnsOf(s).forEach((r) => { profit -= r.total - (r.restock ? r.items.reduce((a, i) => a + i.cost * i.qty, 0) : 0); });
+    return profit;
+  }
+  /** Perkiraan penyelesaian: potong tagihan dulu, sisanya uang kembali. */
+  function returnSettlement(inv, total) {
+    const cut = Math.min(total, remainingOf(inv));
+    return { cut: round2(cut), refund: round2(total - cut) };
+  }
+
+  function createReturn(kind, inv, o) {
+    const isSale = kind === 'sale';
+    const key = isSale ? 'retSale' : 'retPurchase';
+    state.counters[key] = (state.counters[key] || 0) + 1;
+    const no = (isSale ? 'RJ-' : 'RB-') + o.date.slice(0, 7).replace('-', '') + '-' + pad(state.counters[key]);
+    const f = discFactor(inv);
+    const wh = o.warehouseId || inv.warehouseId || defaultWh();
+    const restock = isSale ? !!o.restock : true;
+    const items = o.items.map(({ line, qty }) => {
+      const it = inv.items[line];
+      return { line, productId: it.productId, name: it.name, unit: it.unit, qty, price: round2(it.price * f), cost: isSale ? it.cost : round2(it.price * f) };
+    });
+    const total = round2(Math.min(items.reduce((a, i) => a + i.qty * i.price, 0), inv.total - (inv.returned || 0)));
+    const { cut, refund } = returnSettlement(inv, total);
+    const r = { id: uid(), no, kind, invoiceId: inv.id, invoiceNo: inv.no, party: inv.party, date: o.date, warehouseId: wh, restock, items, total, cut, refund, method: refund > 0 ? o.method : '', reason: o.reason || '' };
+    items.forEach((i) => {
+      const p = product(i.productId);
+      if (!p) return;
+      if (isSale && restock) {
+        const base = Math.max(p.stock, 0);
+        p.buyPrice = base + i.qty > 0 ? (base * p.buyPrice + i.qty * i.cost) / (base + i.qty) : i.cost;
+        changeStock(p, wh, i.qty);
+        addMovement(p.id, 'ret-in', i.qty, o.date, no, 'Retur dari ' + (inv.party || 'pelanggan') + ' · ' + inv.no, wh);
+      } else if (!isSale) {
+        // keluarkan barang dengan harga belinya; harga rata-rata sisa stok disesuaikan
+        const left = p.stock - i.qty;
+        if (left > 0) p.buyPrice = Math.max(0, (p.stock * p.buyPrice - i.qty * i.price) / left);
+        changeStock(p, wh, -i.qty);
+        addMovement(p.id, 'ret-out', i.qty, o.date, no, 'Retur ke ' + (inv.party || 'pemasok') + ' · ' + inv.no, wh);
+      }
+    });
+    inv.returned = round2((inv.returned || 0) + total);
+    if (refund > 0) {
+      const note = (isSale ? 'Uang retur ke ' : 'Uang retur dari ') + (inv.party || (isSale ? 'pelanggan' : 'pemasok')) + ' · ' + no;
+      const tx = addTransaction({ date: o.date, type: isSale ? 'expense' : 'income', category: isSale ? CAT_SALE_RET : CAT_PURCH_RET, amount: refund, method: o.method, note, ref: inv.id });
+      inv.payments.push({ id: uid(), date: o.date, amount: -refund, method: o.method, note, txId: tx.id, returnId: r.id });
+    }
+    state.returns.push(r);
+    return r;
+  }
+
+  function deleteReturn(r) {
+    const inv = invoiceOf(r);
+    if (r.kind === 'sale' && r.restock) {
+      for (const i of r.items) {
+        const p = product(i.productId);
+        if (p && stockAt(p, r.warehouseId) < i.qty) return toast(`Tidak bisa dibatalkan: stok "${p.name}" hasil retur di ${whName(r.warehouseId)} sudah terpakai.`, 'error');
+      }
+    }
+    if (!confirm(`Batalkan ${r.no}? Stok${r.refund ? ', uang retur' : ''} dan sisa tagihan ${r.invoiceNo} dikembalikan seperti semula.`)) return;
+    r.items.forEach((i) => {
+      const p = product(i.productId);
+      if (!p) return;
+      if (r.kind === 'purchase') changeStock(p, r.warehouseId, i.qty);
+      else if (r.restock) changeStock(p, r.warehouseId, -i.qty);
+    });
+    state.movements = state.movements.filter((m) => m.ref !== r.no);
+    if (inv) {
+      inv.returned = round2((inv.returned || 0) - r.total);
+      if (inv.returned <= 0) delete inv.returned;
+      const pay = inv.payments.find((p) => p.returnId === r.id);
+      if (pay) deletePayment(inv, pay.id);
+    }
+    state.returns = state.returns.filter((x) => x.id !== r.id);
+    save(); render(); toast(r.no + ' dibatalkan');
+  }
+
+  function renderReturns(el) {
+    const m = monthKey(today());
+    const sum = (kind) => state.returns.filter((r) => r.kind === kind && monthKey(r.date) === m);
+    const card = (label, list) => `<div class="card"><div class="stat-label">${label}</div><div class="stat-value">${rupiah(list.reduce((a, r) => a + r.total, 0))}</div><div class="stat-sub">${list.length} retur bulan ini</div></div>`;
+    el.innerHTML = `
+      <div class="toolbar"><span class="muted">Barang kembali dari pelanggan atau dikembalikan ke pemasok. Stok, tagihan, dan kas disesuaikan otomatis.</span><span class="spacer"></span>
+        <button class="btn" id="addP">↩ Retur Pembelian</button>
+        <button class="btn btn-primary" id="addS">↩ Retur Penjualan</button></div>
+      <div class="grid grid-4">${card('Retur Penjualan', sum('sale'))}${card('Retur Pembelian', sum('purchase'))}</div>
+      <div class="toolbar mt">
+        <select id="kf"><option value="">Semua retur</option><option value="sale">Retur penjualan</option><option value="purchase">Retur pembelian</option></select>
+        <input type="search" id="q" placeholder="Cari retur, faktur, nama, barang…" style="min-width:240px">
+        <input type="date" id="from"><span class="muted">s/d</span><input type="date" id="to">
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>No. Retur</th><th>Tanggal</th><th>Faktur / Pihak</th><th>Barang</th><th class="num">Nilai</th><th>Penyelesaian</th><th></th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table></div>`;
+    const draw = () => {
+      const kf = $('#kf').value, q = $('#q').value.toLowerCase(), from = $('#from').value, to = $('#to').value;
+      const list = state.returns.filter((r) => (!kf || r.kind === kf) &&
+        (!q || [r.no, r.invoiceNo, r.party, r.reason, ...r.items.map((i) => i.name)].some((x) => (x || '').toLowerCase().includes(q))) &&
+        (!from || r.date >= from) && (!to || r.date <= to)
+      ).sort((a, b) => (b.date + b.no).localeCompare(a.date + a.no));
+      $('#rows').innerHTML = list.length ? list.map((r) => `<tr>
+        <td><strong>${esc(r.no)}</strong><div><span class="badge ${r.kind === 'sale' ? 'badge-blue' : 'badge-yellow'}">${r.kind === 'sale' ? 'Penjualan' : 'Pembelian'}</span></div></td><td>${fmtDate(r.date)}</td>
+        <td>${esc(r.invoiceNo)}<div class="muted" style="font-size:12px">${esc(r.party) || 'Umum'}</div></td>
+        <td style="white-space:normal;min-width:180px;font-size:12px">${r.items.map((i) => `${esc(i.name)} ×${fmtNum(i.qty)}`).join(', ')}${r.reason ? `<div class="muted">${esc(r.reason)}</div>` : ''}${r.kind === 'sale' && !r.restock ? '<div class="text-red">rusak, tidak masuk stok</div>' : ''}</td>
+        <td class="num">${rupiah(r.total)}</td>
+        <td style="font-size:12px;white-space:normal;min-width:150px">${r.cut ? `Potong tagihan ${rupiah(r.cut)}<br>` : ''}${r.refund ? `Uang kembali ${rupiah(r.refund)} <span class="muted">(${esc(r.method)})</span>` : ''}</td>
+        <td class="actions"><button class="btn btn-sm" data-view="${r.id}">Lihat</button><button class="btn btn-sm" data-del="${r.id}">Hapus</button></td>
+      </tr>`).join('') : '<tr><td colspan="7" class="empty">Belum ada retur. Retur dibuat dari faktur penjualan/pembelian (tombol ↩ Retur) atau tombol di atas.</td></tr>';
+    };
+    draw();
+    ['kf', 'q', 'from', 'to'].forEach((id) => $('#' + id).addEventListener('input', draw));
+    $('#addS').onclick = () => returnForm('sale');
+    $('#addP').onclick = () => returnForm('purchase');
+    $('#rows').onclick = (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      const r = state.returns.find((x) => x.id === (b.dataset.view || b.dataset.del));
+      if (b.dataset.view) viewReturn(r);
+      if (b.dataset.del) deleteReturn(r);
+    };
+  }
+
+  /** Form retur. Tanpa `inv`, pengguna memilih faktur dulu (ketik/scan nomor faktur atau struk). */
+  function returnForm(kind, inv) {
+    const isSale = kind === 'sale';
+    const list = (isSale ? state.sales : state.purchases).filter((x) => returnableLines(x).length).sort((a, b) => (b.date + b.no).localeCompare(a.date + a.no));
+    if (!inv && !list.length) return toast(`Belum ada faktur ${isSale ? 'penjualan' : 'pembelian'} yang bisa diretur.`, 'error');
+    openModal(isSale ? 'Retur Penjualan (barang kembali dari pelanggan)' : 'Retur Pembelian (barang dikembalikan ke pemasok)', `
+      <form id="rf">
+        <div class="form-grid">
+          <div><label>No. faktur ${isSale ? '/ struk' : ''}</label><input name="inv" list="rinvs" placeholder="Ketik atau scan nomor…" value="${inv ? esc(inv.no) : ''}" autocomplete="off" required>
+            <datalist id="rinvs">${list.slice(0, 300).map((x) => `<option value="${esc(x.no)}">${fmtDate(x.date)} · ${esc(x.party || 'Umum')} · ${rupiah(x.total)}</option>`).join('')}</datalist></div>
+          <div><label>Tanggal retur</label><input name="date" type="date" value="${today()}" required></div>
+        </div>
+        <div id="rbody" class="mt"></div>
+        <div class="form-actions"><button type="button" class="btn" data-close>Batal</button><button class="btn btn-primary" id="rsave" disabled>↩ Simpan Retur</button></div>
+      </form>`, (root) => {
+      const body = $('#rbody', root);
+      const invInput = $('[name=inv]', root);
+      let cur = null;
+      const recalc = () => {
+        if (!cur) return;
+        const f = discFactor(cur);
+        let total = 0;
+        $$('.rqty', body).forEach((inp) => {
+          const it = cur.items[+inp.dataset.line];
+          const v = round2(num(inp.value) * it.price * f);
+          total += v;
+          $('.rval', inp.closest('tr')).textContent = v ? rupiah(v) : '-';
+          inp.classList.toggle('text-red', num(inp.value) > +inp.max);
+        });
+        total = round2(total);
+        const st = returnSettlement(cur, total);
+        $('#rsum', body).innerHTML = total ? `
+          <div><span>Nilai retur${f < 1 ? ' <span class="muted">(setelah diskon faktur)</span>' : ''}</span><strong>${rupiah(total)}</strong></div>
+          ${st.cut ? `<div><span>Memotong sisa tagihan ${esc(cur.no)}</span><span>${rupiah(st.cut)}</span></div>` : ''}
+          ${st.refund ? `<div><span>${isSale ? 'Uang dikembalikan ke pelanggan' : 'Uang dikembalikan pemasok'}</span><strong class="${isSale ? 'text-red' : 'text-green'}">${rupiah(st.refund)}</strong></div>` : ''}` : '<div class="muted">Isi jumlah barang yang diretur.</div>';
+        $('#rmethod', body).hidden = !st.refund;
+        $('#rsave', root).disabled = !total;
+      };
+      const load = () => {
+        const v = invInput.value.trim().toLowerCase();
+        cur = (isSale ? state.sales : state.purchases).find((x) => x.no.toLowerCase() === v) || null;
+        $('#rsave', root).disabled = true;
+        if (!cur) { body.innerHTML = v ? '<div class="empty">Faktur tidak ditemukan.</div>' : ''; return; }
+        const lines = returnableLines(cur);
+        if (!lines.length) { body.innerHTML = '<div class="empty">Semua barang di faktur ini sudah diretur.</div>'; return; }
+        body.innerHTML = `
+          <div class="muted">${isSale ? 'Pelanggan' : 'Pemasok'}: <strong>${esc(cur.party || 'Umum')}</strong> · ${fmtDate(cur.date)} · Total ${rupiah(cur.total)} · Sisa tagihan ${rupiah(remainingOf(cur))}</div>
+          <div class="table-wrap mt"><table class="items-table">
+            <thead><tr><th>Barang</th><th class="num">${isSale ? 'Terjual' : 'Dibeli'}</th><th class="num">Sudah retur</th><th class="num">Harga</th><th class="num">Jumlah retur</th><th class="num">Nilai</th></tr></thead>
+            <tbody>${cur.items.map((it, line) => {
+              const left = round2(it.qty - returnedQty(cur, line));
+              const cap = isSale ? left : Math.min(left, (() => { const p = product(it.productId); return p ? stockAt(p, cur.warehouseId) : 0; })());
+              return `<tr${left ? '' : ' class="muted"'}><td>${esc(it.name)}</td><td class="num">${fmtNum(it.qty)} ${esc(it.unit)}</td><td class="num">${fmtNum(round2(it.qty - left)) || '-'}</td><td class="num">${rupiah(it.price)}</td>
+                <td class="num">${left ? `<input class="rqty" data-line="${line}" type="number" min="0" max="${cap}" step="any" placeholder="0" style="width:80px">${!isSale && cap < left ? `<div class="muted" style="font-size:11px">stok ${fmtNum(cap)}</div>` : ''}` : 'habis'}</td><td class="num rval">-</td></tr>`;
+            }).join('')}</tbody>
+          </table></div>
+          <div class="toolbar mt"><button type="button" class="btn btn-sm" id="rall">Retur semua</button></div>
+          <div class="form-grid mt">
+            ${isSale ? `<div class="full"><label class="check"><input type="checkbox" name="restock" checked> Barang dalam kondisi baik — kembalikan ke stok</label>
+              <div class="muted" style="font-size:12px">Hapus centang untuk barang rusak/kedaluwarsa: stok tidak bertambah dan nilainya menjadi kerugian (HPP tetap).</div></div>` : ''}
+            ${whSelect('warehouseId', cur.warehouseId, isSale ? 'Masuk ke gudang' : 'Diambil dari gudang', isSale ? '' : 'disabled')}
+            <div class="${multiWh() ? '' : 'full'}"><label>Alasan retur</label><input name="reason" placeholder="mis. Rusak, salah kirim, kedaluwarsa"></div>
+          </div>
+          <div class="totals mt" id="rsum"></div>
+          <div id="rmethod" class="form-grid mt" hidden><div><label>${isSale ? 'Uang dikembalikan lewat' : 'Uang diterima lewat'}</label><select name="method">${METHOD_OPTIONS}</select></div></div>`;
+        $('#rall', body).onclick = () => { $$('.rqty', body).forEach((i) => (i.value = i.max)); recalc(); };
+        body.addEventListener('input', recalc);
+        recalc();
+      };
+      invInput.addEventListener('input', load);
+      invInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); load(); const q = $('.rqty', body); if (q) q.focus(); } });
+      load();
+      (cur ? $('.rqty', body) : invInput)?.focus();
+      $('#rf', root).onsubmit = (e) => {
+        e.preventDefault();
+        if (!cur) return toast('Pilih faktur yang diretur.', 'error');
+        const fd = Object.fromEntries(new FormData(e.target));
+        const items = [];
+        for (const inp of $$('.rqty', body)) {
+          const qty = round2(num(inp.value));
+          if (qty <= 0) continue;
+          const line = +inp.dataset.line, it = cur.items[line];
+          const left = round2(it.qty - returnedQty(cur, line));
+          if (qty > left) return toast(`Retur "${it.name}" maksimal ${fmtNum(left)} ${it.unit}.`, 'error');
+          if (!isSale) {
+            const p = product(it.productId);
+            const wh = cur.warehouseId;
+            if (!p) return toast(`Barang "${it.name}" sudah dihapus.`, 'error');
+            if (qty > stockAt(p, wh)) return toast(`Stok "${p.name}" di ${whName(wh)} hanya ${fmtNum(stockAt(p, wh))}.`, 'error');
+            if (wh === posWh() && qty > stockAt(p, wh) - heldQty(p.id, wh)) return toast(`Sebagian stok "${p.name}" sedang dipesan transaksi kasir yang ditahan.`, 'error');
+          } else if (!product(it.productId) && fd.restock) return toast(`Barang "${it.name}" sudah dihapus; hapus centang "kembalikan ke stok".`, 'error');
+          items.push({ line, qty });
+        }
+        if (!items.length) return toast('Isi jumlah barang yang diretur.', 'error');
+        if (fd.date < cur.date) return toast('Tanggal retur tidak boleh sebelum tanggal faktur.', 'error');
+        const r = createReturn(kind, cur, { date: fd.date, items, restock: !!fd.restock, warehouseId: isSale ? (fd.warehouseId || cur.warehouseId) : cur.warehouseId, reason: (fd.reason || '').trim(), method: fd.method || 'Tunai' });
+        save(); closeModal(); render(); toast('Retur ' + r.no + ' tersimpan');
+        viewReturn(r);
+      };
+    }, true);
+  }
+
+  /** Detail + cetak nota retur. */
+  function viewReturn(r) {
+    const s = state.settings;
+    const isSale = r.kind === 'sale';
+    openModal('Retur ' + r.no, `
+      <div class="print-area">
+        <div style="display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap;align-items:center">
+          <div style="display:flex;gap:12px;align-items:center">${s.logo ? `<img src="${s.logo}" alt="" class="inv-logo">` : ''}
+            <div><strong style="font-size:18px">${esc(s.name)}</strong><br><span class="muted">${esc(s.address)}${s.phone ? '<br>' + esc(s.phone) : ''}</span></div></div>
+          <div style="text-align:right"><strong>NOTA RETUR ${isSale ? 'PENJUALAN' : 'PEMBELIAN'}</strong><br>${esc(r.no)}<br>${fmtDate(r.date)}</div>
+        </div>
+        <p>${isSale ? 'Pelanggan' : 'Pemasok'}: <strong>${esc(r.party) || 'Umum'}</strong> · Faktur asal: <strong>${esc(r.invoiceNo)}</strong>${multiWh() ? `<span class="muted no-print"> · ${isSale ? 'masuk ke' : 'dari'} ${esc(whName(r.warehouseId))}</span>` : ''}</p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Barang</th><th class="num">Qty</th><th class="num">Harga</th><th class="num">Subtotal</th></tr></thead>
+          <tbody>${r.items.map((i) => `<tr><td>${esc(i.name)}</td><td class="num">${fmtNum(i.qty)} ${esc(i.unit)}</td><td class="num">${rupiah(i.price)}</td><td class="num">${rupiah(i.qty * i.price)}</td></tr>`).join('')}</tbody>
+        </table></div>
+        <div class="totals">
+          <div class="grand"><span>Nilai Retur</span><span>${rupiah(r.total)}</span></div>
+          ${r.cut ? `<div><span>Memotong tagihan ${esc(r.invoiceNo)}</span><span>${rupiah(r.cut)}</span></div>` : ''}
+          ${r.refund ? `<div><span>Uang dikembalikan (${esc(r.method)})</span><span>${rupiah(r.refund)}</span></div>` : ''}
+        </div>
+        ${r.reason ? `<p>Alasan: ${esc(r.reason)}</p>` : ''}
+        ${isSale && !r.restock ? '<p class="muted">Barang rusak — tidak dikembalikan ke stok.</p>' : ''}
+        <div class="sign-row" style="grid-template-columns:1fr 1fr">${[isSale ? 'Pelanggan' : 'Pemasok', 'Petugas'].map((l) => `<div><div>${l}</div><div style="height:56px"></div><div>(____________________)</div></div>`).join('')}</div>
+      </div>
+      <div class="form-actions no-print"><button class="btn" data-close>Tutup</button>${invoiceOf(r) ? '<button class="btn" id="invBtn">Lihat Faktur</button>' : ''}<button class="btn btn-primary" id="printBtn">🖨 Cetak Nota Retur</button></div>`,
+    (root) => {
+      $('#printBtn', root).onclick = () => printHTML($('.print-area', root).outerHTML);
+      if ($('#invBtn', root)) $('#invBtn', root).onclick = () => viewInvoice(r.kind, invoiceOf(r));
+    });
   }
 
   // =========================================================
@@ -1666,6 +1950,7 @@
     return {
       count: sales.length, omzet: sales.reduce((a, x) => a + x.total, 0), discount: sales.reduce((a, x) => a + (x.discount || 0), 0),
       profit: sales.reduce((a, x) => a + x.total - x.items.reduce((b, i) => b + i.cost * i.qty, 0), 0),
+      refunds: state.transactions.filter((t) => t.date === date && t.category === CAT_SALE_RET),
       credit: sales.reduce((a, x) => a + remainingOf(x), 0), byMethod,
       cashIn: income.filter((t) => t.category === CAT_SALE).reduce((a, t) => a + t.amount, 0),
       items: Object.entries(items).sort((a, b) => b[1].total - a[1].total),
@@ -1956,6 +2241,7 @@
       ${Object.entries(t.byMethod).map(([m, v]) => row('&nbsp;&nbsp;' + esc(m), n(v))).join('') || row('&nbsp;&nbsp;-', '0')}
       ${row('Total uang masuk', n(t.cashIn), 'r-total')}
       ${t.credit ? row('Penjualan tempo (belum dibayar)', n(t.credit)) : ''}
+      ${t.refunds.length ? '<div class="r-line"></div><div>Uang retur dikembalikan:</div>' + t.refunds.map((x) => row('&nbsp;&nbsp;' + esc(x.method || 'Tunai'), '-' + n(x.amount))).join('') : ''}
       <div class="r-line"></div>
       <div>Barang terjual:</div>
       ${t.items.map(([name, r]) => `<div class="r-item">${esc(name)}</div>${row('&nbsp;&nbsp;' + fmtNum(r.qty) + ' ' + esc(r.unit), n(r.total))}`).join('') || '<div>-</div>'}
@@ -1969,7 +2255,7 @@
         <div>
           <div class="muted">Omzet</div><div class="stat-value">${rupiah(t.omzet)}</div>
           <div class="muted mt">Transaksi</div><div class="stat-value">${t.count}</div>
-          <div class="muted mt">Uang tunai yang seharusnya ada di laci</div><div class="stat-value text-green">${rupiah(t.byMethod.Tunai || 0)}</div>
+          <div class="muted mt">Uang tunai yang seharusnya ada di laci</div><div class="stat-value text-green">${rupiah((t.byMethod.Tunai || 0) - t.refunds.filter((x) => (x.method || 'Tunai') === 'Tunai').reduce((a, x) => a + x.amount, 0))}</div>
           <div class="muted" style="font-size:12px">Belum termasuk modal awal laci.</div>
         </div>
         <div class="receipt-preview">${html}</div>
@@ -2605,14 +2891,19 @@
         const b = best[i.productId] || (best[i.productId] = { name: i.name, unit: i.unit, qty: 0, revenue: 0, profit: 0 });
         b.qty += i.qty; b.revenue += i.qty * i.price; b.profit += i.qty * (i.price - i.cost);
       }));
-      const bestList = Object.values(best).sort((a, b) => b.revenue - a.revenue).slice(0, 10);
+      state.returns.filter((r) => r.kind === 'sale' && inRange(r.date)).forEach((r) => r.items.forEach((i) => {
+        const b = best[i.productId] || (best[i.productId] = { name: i.name, unit: i.unit, qty: 0, revenue: 0, profit: 0 });
+        b.qty -= i.qty; b.revenue -= i.qty * i.price; b.profit -= i.qty * i.price - (r.restock ? i.qty * i.cost : 0);
+      }));
+      const bestList = Object.values(best).filter((b) => b.qty > 0).sort((a, b) => b.revenue - a.revenue).slice(0, 10);
 
       const row = (label, val, cls = '') => `<div class="report-row ${cls}"><span>${label}</span><span>${rupiah(val)}</span></div>`;
 
       $('#reports').innerHTML = `
         <div class="card">
           <div class="toolbar"><h3 style="margin:0">Laporan Laba Rugi</h3><span class="spacer"></span><button class="btn btn-sm" id="plCsv">⬇ CSV</button></div>
-          ${row('Pendapatan Penjualan', pl.revenue)}
+          ${pl.salesReturns ? row('Penjualan', pl.grossSales, 'indent') + row('Retur Penjualan', -pl.salesReturns, 'indent') : ''}
+          ${row(pl.salesReturns ? 'Pendapatan Penjualan Bersih' : 'Pendapatan Penjualan', pl.revenue)}
           ${row('Harga Pokok Penjualan (HPP)', -pl.cogs, 'indent')}
           ${row('<strong>Laba Kotor</strong>', pl.gross, 'total')}
           ${Object.entries(pl.otherIncome).map(([k, v]) => row(esc(k), v, 'indent')).join('')}
@@ -2646,7 +2937,7 @@
         </div>`;
 
       $('#plCsv').onclick = () => {
-        const rows = [['Laporan Laba Rugi', (from || 'awal') + ' s/d ' + (to || 'sekarang')], ['Pendapatan Penjualan', pl.revenue], ['HPP', -pl.cogs], ['Laba Kotor', pl.gross]];
+        const rows = [['Laporan Laba Rugi', (from || 'awal') + ' s/d ' + (to || 'sekarang')], ['Penjualan', pl.grossSales], ['Retur Penjualan', -pl.salesReturns], ['Pendapatan Penjualan Bersih', pl.revenue], ['HPP', -pl.cogs], ['Laba Kotor', pl.gross]];
         Object.entries(pl.otherIncome).forEach(([k, v]) => rows.push([k, v]));
         Object.entries(pl.expenses).forEach(([k, v]) => rows.push([k, -v]));
         rows.push(['Laba Bersih', pl.net]);
@@ -2985,6 +3276,16 @@
       const payDate = addDays(x.dueDate, -3);
       if (payDate <= t) recordPayment('purchase', x, { date: payDate, amount: remainingOf(x), method: 'Transfer' });
     });
+
+    // Contoh retur
+    const lastOf = (list, pred) => list.filter(pred).sort((x, y) => y.date.localeCompare(x.date))[0];
+    const credSale = lastOf(state.sales, (x) => remainingOf(x) > 0 && x.date < t);
+    if (credSale) createReturn('sale', credSale, { date: [addDays(credSale.date, 2), t].sort()[0], items: [{ line: 0, qty: 1 }], restock: true, warehouseId: 'toko', reason: 'Kemasan sobek, ditukar' });
+    const cashSale = lastOf(state.sales, (x) => !x.party && x.items.length > 1 && x.date < addDays(t, -6));
+    if (cashSale) createReturn('sale', cashSale, { date: addDays(cashSale.date, 1), items: [{ line: 1, qty: 1 }], restock: false, warehouseId: 'toko', reason: 'Rusak / kedaluwarsa', method: 'Tunai' });
+    const po = lastOf(state.purchases, () => true);
+    const poLine = po && po.items.findIndex((i) => stockAt(product(i.productId), 'main') >= 2);
+    if (po && poLine >= 0) createReturn('purchase', po, { date: addDays(po.date, 3), items: [{ line: poLine, qty: 2 }], reason: 'Barang cacat dari pemasok', method: 'Transfer' });
 
     // Catatan utang/piutang di luar faktur
     const addDebt = (kind, date, party, description, total, dueDate, cash) => {

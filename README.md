@@ -15,6 +15,7 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 | **Kasir (POS)** | Layar kasir cepat: klik barang atau scan barcode, ubah jumlah, diskon Rp/%, Tunai/QRIS/Transfer/Kartu, tombol uang pas & kembalian, struk thermal 58/80 mm, tahan transaksi, kirim struk via WhatsApp, rekap/tutup kasir harian, pintasan keyboard |
 | **Penjualan** | Faktur dengan banyak item, diskon, metode bayar, **lunas atau tempo (dengan DP & jatuh tempo)**; stok & kas otomatis; cetak faktur |
 | **Pembelian** | Pembelian dari pemasok, lunas atau tempo; stok bertambah, harga modal dihitung rata-rata tertimbang |
+| **Retur** | Retur penjualan (barang kembali dari pelanggan) & retur pembelian (barang dikembalikan ke pemasok) per faktur/struk: cek sisa yang bisa diretur, nilai mengikuti diskon faktur, otomatis memotong sisa tagihan lalu sisanya dikembalikan sebagai uang, pilihan barang rusak (tidak masuk stok), cetak nota retur |
 | **Kas & Keuangan** | Catat pemasukan/pengeluaran lain (gaji, sewa, listrik, dll.), filter per kategori/tanggal, export CSV |
 | **Piutang** | Tagihan ke pelanggan: sisa, jatuh tempo, umur piutang, rekap per pelanggan, terima pembayaran bertahap, piutang lain (kasbon, pinjaman, saldo awal) |
 | **Batas Kredit** | Batas piutang per pelanggan (atau batas default), info sisa limit langsung di form penjualan tempo, tolak atau beri peringatan jika terlampaui, opsi menolak tempo bagi pelanggan yang punya tagihan terlambat |
@@ -41,6 +42,18 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 6. Transfer bisa dihapus selama stok di gudang tujuan belum terpakai. Gudang hanya bisa dihapus jika stoknya sudah kosong.
 
 Catatan: stok minimum berlaku untuk total semua gudang. Transfer tidak memengaruhi kas maupun laba rugi.
+
+## Cara Kerja Retur
+
+1. Buka **Retur** → **↩ Retur Penjualan** / **↩ Retur Pembelian**, lalu ketik atau scan nomor faktur/struk. Bisa juga lewat tombol **↩ Retur** di detail faktur.
+2. Isi jumlah per barang. Batasnya jumlah di faktur dikurangi retur sebelumnya. Harga retur mengikuti diskon faktur secara proporsional.
+3. Penyelesaian otomatis:
+   - nilai retur **memotong sisa tagihan** faktur (piutang/utang berkurang);
+   - jika faktur sudah lunas, kelebihannya dicatat sebagai **uang kembali** (Tunai/Transfer/QRIS/Kartu) di Kas & Keuangan.
+4. Retur penjualan: barang baik kembali ke stok gudang yang dipilih. Hapus centang *kondisi baik* untuk barang rusak, agar stok tidak bertambah dan nilainya tercatat sebagai kerugian.
+5. Retur pembelian: stok keluar dari gudang faktur pembelian, dan harga modal rata-rata sisa stok disesuaikan.
+6. Laporan laba rugi menampilkan *Penjualan − Retur Penjualan = Pendapatan Bersih*. Rekap kasir mengurangi uang laci dengan uang retur tunai.
+7. Retur bisa dibatalkan (dihapus) selama stok hasil retur belum terpakai. Faktur yang punya retur tidak bisa dihapus sebelum returnya dihapus.
 
 ## Cara Kerja Pengingat WhatsApp
 
