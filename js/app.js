@@ -58,6 +58,7 @@
     },
     warehouses: [{ id: 'main', name: 'Gudang Utama', code: 'UTM', address: '', isDefault: true }],
     transfers: [],
+    opnames: [], // sesi stok opname per gudang
     returns: [], // retur penjualan & pembelian
     products: [],
     movements: [],
@@ -89,6 +90,7 @@
     if (!Array.isArray(s.warehouses) || !s.warehouses.length) s.warehouses = structuredClone(DEFAULT_STATE.warehouses);
     s.transfers = s.transfers || [];
     s.returns = s.returns || [];
+    s.opnames = s.opnames || [];
     const defWh = (s.warehouses.find((w) => w.isDefault && !w.deleted) || s.warehouses[0]).id;
     s.products.forEach((p) => {
       if (!p.stocks) p.stocks = { [defWh]: p.stock || 0 };
@@ -226,8 +228,8 @@
   }
 
   // ---------- Domain logic ----------
-  function addMovement(productId, type, qty, date, ref, note, warehouseId) {
-    state.movements.push({ id: uid(), date, productId, type, qty, ref: ref || '', note: note || '', warehouseId: warehouseId || defaultWh() });
+  function addMovement(productId, type, qty, date, ref, note, warehouseId, extra) {
+    state.movements.push(Object.assign({ id: uid(), date, productId, type, qty, ref: ref || '', note: note || '', warehouseId: warehouseId || defaultWh() }, extra || {}));
   }
 
   // ---------- Gudang ----------
@@ -443,9 +445,12 @@
     const totalOther = Object.values(otherIncome).reduce((a, b) => a + b, 0);
     const totalExp = Object.values(expenses).reduce((a, b) => a + b, 0);
     const gross = revenue - cogs;
+    // Selisih persediaan dari opname/penyesuaian (lebih = untung, kurang/rusak/hilang = rugi)
+    const stockDiff = round2(state.movements.filter((m) => m.value && inRange(m.date) && (m.type === 'adj-in' || m.type === 'adj-out'))
+      .reduce((a, m) => a + (m.type === 'adj-in' ? m.value : -m.value), 0));
     const cashIn = txs.filter((t) => t.type === 'income').reduce((a, t) => a + t.amount, 0);
     const cashOut = txs.filter((t) => t.type === 'expense').reduce((a, t) => a + t.amount, 0);
-    return { grossSales, salesReturns, revenue, cogs, gross, otherIncome, totalOther, expenses, totalExp, net: gross + totalOther - totalExp, salesCount: sales.length, cashIn, cashOut };
+    return { grossSales, salesReturns, revenue, cogs, gross, otherIncome, totalOther, expenses, totalExp, stockDiff, net: gross + stockDiff + totalOther - totalExp, salesCount: sales.length, cashIn, cashOut };
   }
 
   // ---------- Router ----------
@@ -453,6 +458,7 @@
     dashboard: { title: 'Dashboard', render: renderDashboard },
     produk: { title: 'Data Barang', render: renderProducts },
     stok: { title: 'Mutasi Stok', render: renderStock },
+    opname: { title: 'Stok Opname', render: renderOpnames },
     gudang: { title: 'Gudang & Lokasi Stok', render: renderWarehouses },
     transfer: { title: 'Transfer Stok', render: renderTransfers },
     kasir: { title: 'Kasir (POS)', render: renderPOS },
@@ -725,10 +731,266 @@
         }
         if (type === 'out' && qty > cur) return toast('Jumlah melebihi stok yang ada.', 'error');
         changeStock(p, w, type === 'in' ? qty : -qty);
-        addMovement(p.id, type === 'in' ? 'adj-in' : 'adj-out', qty, fd.date, '', fd.note || 'Penyesuaian', w);
+        addMovement(p.id, type === 'in' ? 'adj-in' : 'adj-out', qty, fd.date, '', fd.note || 'Penyesuaian', w, { value: round2(qty * p.buyPrice) });
         save(); closeModal(); render(); toast('Stok diperbarui');
       };
     });
+  }
+
+  // =========================================================
+  // STOK OPNAME
+  // =========================================================
+  // Sesi opname memotret stok sistem saat dibuat (system). Saat diselesaikan, selisih (fisik − sistem)
+  // ditambahkan ke stok terkini, sehingga transaksi yang terjadi selama penghitungan tetap terhitung.
+  const opCounted = (o) => o.items.filter((i) => i.counted !== '' && i.counted != null);
+  const opDiff = (i) => round2(num(i.counted) - i.system);
+  const opCost = (i) => (i.done ? i.cost : (product(i.productId) || {}).buyPrice || 0);
+  function opSummary(o) {
+    const c = opCounted(o);
+    const diffs = c.filter((i) => opDiff(i) !== 0);
+    const plus = diffs.filter((i) => opDiff(i) > 0).reduce((a, i) => a + opDiff(i) * opCost(i), 0);
+    const minus = diffs.filter((i) => opDiff(i) < 0).reduce((a, i) => a - opDiff(i) * opCost(i), 0);
+    return { counted: c.length, total: o.items.length, diffCount: diffs.length, plus: round2(plus), minus: round2(minus), net: round2(plus - minus) };
+  }
+
+  function renderOpnames(el) {
+    el.innerHTML = `
+      <div class="toolbar"><span class="muted">Hitung fisik barang di gudang, catat hasilnya, lalu sistem menyesuaikan stok dan mencatat selisihnya.</span><span class="spacer"></span>
+        <button class="btn btn-primary" id="addBtn">+ Opname Baru</button></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>No.</th><th>Tanggal</th>${multiWh() ? '<th>Gudang</th>' : ''}<th>Cakupan</th><th>Status</th><th class="num">Dihitung</th><th class="num">Selisih</th><th class="num">Nilai Selisih</th><th></th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table></div>`;
+    const list = state.opnames.slice().sort((a, b) => (b.date + b.no).localeCompare(a.date + a.no));
+    $('#rows').innerHTML = list.length ? list.map((o) => {
+      const sm = opSummary(o);
+      return `<tr><td><strong>${esc(o.no)}</strong></td><td>${fmtDate(o.date)}</td>${multiWh() ? `<td>${esc(whName(o.warehouseId))}</td>` : ''}
+        <td>${esc(o.category || 'Semua barang')}${o.note ? `<div class="muted" style="font-size:12px">${esc(o.note)}</div>` : ''}</td>
+        <td>${o.status === 'done' ? '<span class="badge badge-green">Selesai</span>' : '<span class="badge badge-yellow">Draft</span>'}</td>
+        <td class="num">${sm.counted} / ${sm.total}</td><td class="num">${sm.diffCount ? sm.diffCount + ' barang' : '-'}</td>
+        <td class="num ${sm.net < 0 ? 'text-red' : sm.net > 0 ? 'text-green' : ''}">${sm.diffCount ? rupiah(sm.net) : '-'}</td>
+        <td class="actions">${o.status === 'done' ? `<button class="btn btn-sm" data-view="${o.id}">Lihat</button>` : `<button class="btn btn-sm btn-primary" data-edit="${o.id}">Lanjutkan</button>`}
+          <button class="btn btn-sm" data-sheet="${o.id}" title="Cetak lembar hitung untuk petugas">🖨</button><button class="btn btn-sm" data-del="${o.id}">${o.status === 'done' ? 'Batalkan' : 'Hapus'}</button></td></tr>`;
+    }).join('') : `<tr><td colspan="${multiWh() ? 9 : 8}" class="empty">Belum ada stok opname. Klik "+ Opname Baru" untuk mulai menghitung.</td></tr>`;
+    $('#addBtn').onclick = () => {
+      if (!state.products.length) return toast('Tambahkan data barang terlebih dahulu.', 'error');
+      opnameNewForm();
+    };
+    $('#rows').onclick = (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      const o = state.opnames.find((x) => x.id === (b.dataset.view || b.dataset.edit || b.dataset.sheet || b.dataset.del));
+      if (b.dataset.view) viewOpname(o);
+      if (b.dataset.edit) opnameCount(o);
+      if (b.dataset.sheet) printOpnameSheet(o);
+      if (b.dataset.del) deleteOpname(o);
+    };
+  }
+
+  function opnameNewForm() {
+    const cats = [...new Set(state.products.map((p) => p.category).filter(Boolean))].sort();
+    openModal('Opname Baru', `
+      <form id="of" class="form-grid">
+        ${whSelect('warehouseId', defaultWh(), 'Gudang yang dihitung')}
+        <div><label>Tanggal</label><input name="date" type="date" value="${today()}" required></div>
+        <div><label>Barang yang dihitung</label><select name="category"><option value="">Semua barang</option>${cats.map((c) => `<option>${esc(c)}</option>`).join('')}</select></div>
+        <div class="${multiWh() ? '' : 'full'}"><label>Catatan</label><input name="note" placeholder="mis. Opname akhir bulan"></div>
+        <div class="full muted" style="font-size:13px">Stok sistem dicatat saat sesi dibuat. Anda bisa menghitung bertahap (simpan draft) dan tetap berjualan; penjualan selama penghitungan tetap diperhitungkan saat opname diselesaikan.</div>
+        <div class="full form-actions"><button type="button" class="btn" data-close>Batal</button><button class="btn btn-primary">Mulai Hitung</button></div>
+      </form>`, (root) => {
+      $('#of', root).onsubmit = (e) => {
+        e.preventDefault();
+        const fd = Object.fromEntries(new FormData(e.target));
+        const wh = fd.warehouseId || defaultWh();
+        if (state.opnames.some((o) => o.status === 'draft' && o.warehouseId === wh) && !confirm(`Masih ada opname draft untuk ${whName(wh)}. Tetap buat sesi baru?`)) return;
+        const prods = state.products.filter((p) => !fd.category || p.category === fd.category).sort((a, b) => a.name.localeCompare(b.name));
+        if (!prods.length) return toast('Tidak ada barang pada kategori ini.', 'error');
+        state.counters.opname = (state.counters.opname || 0) + 1;
+        const o = {
+          id: uid(), no: 'SO-' + fd.date.slice(0, 7).replace('-', '') + '-' + pad(state.counters.opname), date: fd.date, warehouseId: wh,
+          category: fd.category || '', note: fd.note.trim(), status: 'draft',
+          items: prods.map((p) => ({ productId: p.id, name: p.name, sku: p.sku, unit: p.unit, system: stockAt(p, wh), counted: '' })),
+        };
+        state.opnames.push(o);
+        save(); render();
+        opnameCount(o);
+      };
+    });
+  }
+
+  /** Layar penghitungan: isi stok fisik, scan barcode (+1 per scan), simpan draft atau selesaikan. */
+  function opnameCount(o) {
+    openModal(`Hitung Stok — ${o.no}${multiWh() ? ' · ' + esc(whName(o.warehouseId)) : ''}`, `
+      <div class="toolbar">
+        <input type="search" id="oq" placeholder="Cari barang…" style="min-width:200px">
+        <input id="oscan" placeholder="📷 Scan barcode / SKU (+1)" style="min-width:220px" autocomplete="off">
+        <select id="of2"><option value="">Semua</option><option value="todo">Belum dihitung</option><option value="diff">Ada selisih</option></select>
+        <label style="margin:0;display:flex;gap:6px;align-items:center;color:var(--text)"><input type="checkbox" id="oblind" style="width:auto">Sembunyikan stok sistem</label>
+      </div>
+      <div class="table-wrap" style="max-height:52vh;overflow:auto"><table class="items-table">
+        <thead><tr><th>Barang</th><th class="num osys">Sistem</th><th class="num">Fisik</th><th class="num osys">Selisih</th><th class="num osys">Nilai</th></tr></thead>
+        <tbody id="orows"></tbody>
+      </table></div>
+      <div class="toolbar mt"><button type="button" class="btn btn-sm" id="ofill">Isi yang kosong = stok sistem</button><span class="spacer"></span><span id="osum" class="muted"></span></div>
+      <div class="form-actions"><button class="btn" id="osave">💾 Simpan Draft</button><button class="btn btn-primary" id="odone">✔ Selesaikan Opname</button></div>`,
+    (root) => {
+      const tbody = $('#orows', root);
+      const byId = new Map(o.items.map((i) => [i.productId, i]));
+      tbody.innerHTML = o.items.map((i) => `<tr data-pid="${i.productId}"><td><strong>${esc(i.name)}</strong><div class="muted" style="font-size:11px">${esc(i.sku || '')}</div></td>
+        <td class="num osys">${fmtNum(i.system)} ${esc(i.unit)}</td>
+        <td class="num"><input class="ocnt" type="number" min="0" step="any" value="${esc(i.counted)}" style="width:90px"></td>
+        <td class="num osys odiff">-</td><td class="num osys oval">-</td></tr>`).join('');
+      const updRow = (tr) => {
+        const i = byId.get(tr.dataset.pid);
+        i.counted = $('.ocnt', tr).value === '' ? '' : round2(num($('.ocnt', tr).value));
+        const has = i.counted !== '';
+        const d = has ? opDiff(i) : 0;
+        $('.odiff', tr).textContent = has ? (d > 0 ? '+' : '') + fmtNum(d) : '-';
+        $('.oval', tr).textContent = has && d ? rupiah(d * opCost(i)) : '-';
+        $('.odiff', tr).className = 'num osys odiff ' + (d < 0 ? 'text-red' : d > 0 ? 'text-green' : '');
+        tr.dataset.state = !has ? 'todo' : d ? 'diff' : 'ok';
+      };
+      const updSum = () => {
+        const sm = opSummary(o);
+        $('#osum', root).innerHTML = `Dihitung <strong>${sm.counted}/${sm.total}</strong> · selisih ${sm.diffCount} barang · <span class="${sm.net < 0 ? 'text-red' : 'text-green'}">${rupiah(sm.net)}</span>`;
+      };
+      const filter = () => {
+        const q = $('#oq', root).value.toLowerCase(), f = $('#of2', root).value;
+        $$('tr', tbody).forEach((tr) => {
+          const i = byId.get(tr.dataset.pid);
+          tr.hidden = !((!q || (i.name + ' ' + (i.sku || '')).toLowerCase().includes(q)) && (!f || tr.dataset.state === f));
+        });
+      };
+      $$('tr', tbody).forEach(updRow); updSum();
+      tbody.addEventListener('input', (e) => { updRow(e.target.closest('tr')); updSum(); });
+      tbody.addEventListener('change', filter);
+      $('#oq', root).addEventListener('input', filter);
+      $('#of2', root).addEventListener('input', filter);
+      $('#oblind', root).onchange = (e) => $$('.osys', root).forEach((c) => (c.style.visibility = e.target.checked ? 'hidden' : ''));
+      $('#oscan', root).addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        const p = findByCode(e.target.value);
+        e.target.value = '';
+        const tr = p && $(`tr[data-pid="${p.id}"]`, tbody);
+        if (!tr) return toast(p ? `"${p.name}" tidak termasuk sesi opname ini.` : 'Kode tidak ditemukan.', 'error');
+        const inp = $('.ocnt', tr);
+        inp.value = round2(num(inp.value) + 1);
+        updRow(tr); updSum();
+        tr.hidden = false; tr.scrollIntoView({ block: 'nearest' });
+        tr.classList.remove('flash'); void tr.offsetWidth; tr.classList.add('flash');
+      });
+      $('#ofill', root).onclick = () => {
+        $$('tr', tbody).forEach((tr) => { const inp = $('.ocnt', tr); if (inp.value === '') { inp.value = byId.get(tr.dataset.pid).system; updRow(tr); } });
+        updSum(); filter();
+      };
+      $('#osave', root).onclick = () => { save(); render(); closeModal(); toast('Draft ' + o.no + ' tersimpan'); };
+      $('#odone', root).onclick = () => {
+        const sm = opSummary(o);
+        if (!sm.counted) return toast('Belum ada barang yang dihitung.', 'error');
+        if (finishOpname(o, sm)) { closeModal(); render(); viewOpname(o); }
+      };
+      setTimeout(() => $('#oscan', root)?.focus(), 50);
+    }, true);
+  }
+
+  function finishOpname(o, sm) {
+    const wh = o.warehouseId;
+    const todo = sm.total - sm.counted;
+    for (const i of opCounted(o)) {
+      const p = product(i.productId);
+      if (p && stockAt(p, wh) + opDiff(i) < 0) return toast(`Stok "${p.name}" akan menjadi minus (stok saat ini ${fmtNum(stockAt(p, wh))}). Periksa kembali hasil hitung.`, 'error'), false;
+    }
+    if (!confirm(`Selesaikan ${o.no}?\n\n• ${sm.counted} barang dihitung${todo ? `, ${todo} belum dihitung (tidak diubah)` : ''}\n• ${sm.diffCount} barang selisih\n• Lebih ${rupiah(sm.plus)} · Kurang ${rupiah(sm.minus)} · Bersih ${rupiah(sm.net)}\n\nStok akan disesuaikan dan selisih dicatat di laporan laba rugi.`)) return false;
+    applyOpname(o);
+    save();
+    toast(o.no + ' selesai, stok disesuaikan');
+    return true;
+  }
+  function applyOpname(o) {
+    const wh = o.warehouseId;
+    opCounted(o).forEach((i) => {
+      const p = product(i.productId);
+      i.cost = p ? p.buyPrice : 0;
+      i.done = true;
+      const d = opDiff(i);
+      if (!p || !d) return;
+      changeStock(p, wh, d);
+      addMovement(p.id, d > 0 ? 'adj-in' : 'adj-out', Math.abs(d), o.date, o.no, 'Stok opname: fisik ' + fmtNum(i.counted) + ', sistem ' + fmtNum(i.system), wh, { value: round2(Math.abs(d) * i.cost) });
+    });
+    o.status = 'done';
+    o.doneAt = today();
+  }
+
+  function deleteOpname(o) {
+    if (o.status !== 'done') {
+      if (!confirm(`Hapus draft ${o.no}? Hasil hitung yang sudah diisi akan hilang.`)) return;
+    } else {
+      for (const i of opCounted(o)) {
+        const p = product(i.productId);
+        if (p && opDiff(i) > 0 && stockAt(p, o.warehouseId) < opDiff(i)) return toast(`Tidak bisa dibatalkan: stok "${p.name}" sudah terpakai.`, 'error');
+      }
+      if (!confirm(`Batalkan ${o.no}? Penyesuaian stok dari opname ini dikembalikan.`)) return;
+      opCounted(o).forEach((i) => { const p = product(i.productId); if (p && opDiff(i)) changeStock(p, o.warehouseId, -opDiff(i)); });
+      state.movements = state.movements.filter((m) => m.ref !== o.no);
+    }
+    state.opnames = state.opnames.filter((x) => x.id !== o.id);
+    save(); render(); toast(o.no + (o.status === 'done' ? ' dibatalkan' : ' dihapus'));
+  }
+
+  const opHeader = (title, o) => {
+    const s = state.settings;
+    return `<div style="display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap;align-items:center">
+      <div style="display:flex;gap:12px;align-items:center">${s.logo ? `<img src="${s.logo}" alt="" class="inv-logo">` : ''}
+        <div><strong style="font-size:18px">${esc(s.name)}</strong><br><span class="muted">${esc(s.address)}</span></div></div>
+      <div style="text-align:right"><strong>${title}</strong><br>${esc(o.no)}<br>${fmtDate(o.date)}</div>
+    </div>
+    <p>Gudang: <strong>${esc(whName(o.warehouseId))}</strong> · Cakupan: ${esc(o.category || 'Semua barang')}${o.note ? ' · ' + esc(o.note) : ''}</p>`;
+  };
+  const opSigns = (labels) => `<div class="sign-row" style="grid-template-columns:repeat(${labels.length},1fr)">${labels.map((l) => `<div><div>${l}</div><div style="height:56px"></div><div>(____________________)</div></div>`).join('')}</div>`;
+
+  /** Lembar hitung kosong untuk petugas gudang (blind count: stok sistem tidak ditampilkan). */
+  function printOpnameSheet(o) {
+    openModal('Cetak Lembar Hitung ' + o.no, `
+      <p>Lembar ini dibawa petugas ke gudang untuk mencatat jumlah fisik (${o.items.length} barang). Hasilnya lalu diinput di layar <em>Lanjutkan</em>.</p>
+      <p class="muted" style="font-size:13px">Disarankan <strong>tanpa stok sistem</strong> agar petugas menghitung apa adanya, tidak terpengaruh angka di komputer.</p>
+      <div class="form-actions"><button class="btn" id="shWith">Dengan stok sistem</button><button class="btn btn-primary" id="shBlind">🖨 Tanpa stok sistem</button></div>`, (root) => {
+      $('#shWith', root).onclick = () => { closeModal(); doPrintSheet(o, false); };
+      $('#shBlind', root).onclick = () => { closeModal(); doPrintSheet(o, true); };
+    });
+  }
+  function doPrintSheet(o, blind) {
+    printHTML(`<div class="print-area">${opHeader('LEMBAR HITUNG STOK OPNAME', o)}
+      <table class="op-sheet"><thead><tr><th>No</th><th>SKU</th><th>Barang</th><th>Satuan</th>${blind ? '' : '<th class="num">Sistem</th>'}<th style="width:110px">Fisik</th><th style="width:160px">Keterangan</th></tr></thead>
+      <tbody>${o.items.map((i, k) => `<tr><td>${k + 1}</td><td>${esc(i.sku || '')}</td><td>${esc(i.name)}</td><td>${esc(i.unit)}</td>${blind ? '' : `<td class="num">${fmtNum(i.system)}</td>`}<td></td><td></td></tr>`).join('')}</tbody></table>
+      ${opSigns(['Petugas hitung', 'Pemeriksa'])}</div>`);
+  }
+
+  /** Berita acara hasil opname. */
+  function viewOpname(o) {
+    const sm = opSummary(o);
+    const rows = opCounted(o);
+    const html = `<div class="print-area">${opHeader('BERITA ACARA STOK OPNAME', o)}
+      <div class="table-wrap"><table>
+        <thead><tr><th>Barang</th><th class="num">Sistem</th><th class="num">Fisik</th><th class="num">Selisih</th><th class="num">Harga Pokok</th><th class="num">Nilai Selisih</th></tr></thead>
+        <tbody>${rows.map((i) => { const d = opDiff(i); return `<tr><td>${esc(i.name)}</td><td class="num">${fmtNum(i.system)} ${esc(i.unit)}</td><td class="num">${fmtNum(i.counted)}</td>
+          <td class="num ${d < 0 ? 'text-red' : d > 0 ? 'text-green' : ''}">${d ? (d > 0 ? '+' : '') + fmtNum(d) : '0'}</td><td class="num">${rupiah(opCost(i))}</td><td class="num">${d ? rupiah(d * opCost(i)) : '-'}</td></tr>`; }).join('')}</tbody>
+      </table></div>
+      <div class="totals">
+        <div><span>Barang dihitung</span><span>${sm.counted} dari ${sm.total}</span></div>
+        <div><span>Barang selisih</span><span>${sm.diffCount}</span></div>
+        <div><span>Kelebihan stok</span><span class="text-green">${rupiah(sm.plus)}</span></div>
+        <div><span>Kekurangan stok</span><span class="text-red">− ${rupiah(sm.minus)}</span></div>
+        <div class="grand"><span>Selisih bersih</span><span>${rupiah(sm.net)}</span></div>
+      </div>
+      ${opSigns(['Petugas hitung', 'Pemeriksa', 'Pemilik / Kepala Gudang'])}</div>`;
+    openModal('Stok Opname ' + o.no, html + `
+      <div class="form-actions no-print"><button class="btn" data-close>Tutup</button><button class="btn" id="csvBtn">⬇ CSV</button><button class="btn btn-primary" id="printBtn">🖨 Cetak Berita Acara</button></div>`,
+    (root) => {
+      $('#printBtn', root).onclick = () => printHTML($('.print-area', root).outerHTML);
+      $('#csvBtn', root).onclick = () => downloadFile(o.no + '.csv', toCSV([['SKU', 'Barang', 'Satuan', 'Sistem', 'Fisik', 'Selisih', 'Harga Pokok', 'Nilai Selisih'],
+        ...rows.map((i) => [i.sku || '', i.name, i.unit, i.system, i.counted, opDiff(i), opCost(i), round2(opDiff(i) * opCost(i))])]), 'text/csv');
+    }, true);
   }
 
   // =========================================================
@@ -2906,6 +3168,7 @@
           ${row(pl.salesReturns ? 'Pendapatan Penjualan Bersih' : 'Pendapatan Penjualan', pl.revenue)}
           ${row('Harga Pokok Penjualan (HPP)', -pl.cogs, 'indent')}
           ${row('<strong>Laba Kotor</strong>', pl.gross, 'total')}
+          ${pl.stockDiff ? row('Selisih Stok (opname & penyesuaian)', pl.stockDiff, 'indent') : ''}
           ${Object.entries(pl.otherIncome).map(([k, v]) => row(esc(k), v, 'indent')).join('')}
           ${row('Total Pendapatan Lain', pl.totalOther)}
           ${Object.entries(pl.expenses).map(([k, v]) => row(esc(k), -v, 'indent')).join('')}
@@ -2940,6 +3203,7 @@
         const rows = [['Laporan Laba Rugi', (from || 'awal') + ' s/d ' + (to || 'sekarang')], ['Penjualan', pl.grossSales], ['Retur Penjualan', -pl.salesReturns], ['Pendapatan Penjualan Bersih', pl.revenue], ['HPP', -pl.cogs], ['Laba Kotor', pl.gross]];
         Object.entries(pl.otherIncome).forEach(([k, v]) => rows.push([k, v]));
         Object.entries(pl.expenses).forEach(([k, v]) => rows.push([k, -v]));
+        if (pl.stockDiff) rows.push(['Selisih Stok', pl.stockDiff]);
         rows.push(['Laba Bersih', pl.net]);
         downloadFile('laba-rugi.csv', toCSV(rows), 'text/csv');
       };
@@ -3286,6 +3550,19 @@
     const po = lastOf(state.purchases, () => true);
     const poLine = po && po.items.findIndex((i) => stockAt(product(i.productId), 'main') >= 2);
     if (po && poLine >= 0) createReturn('purchase', po, { date: addDays(po.date, 3), items: [{ line: poLine, qty: 2 }], reason: 'Barang cacat dari pemasok', method: 'Transfer' });
+
+    // Contoh stok opname: satu selesai (bulan lalu, toko), satu draft (gudang)
+    const mkOpname = (date, wh, counts) => {
+      state.counters.opname = (state.counters.opname || 0) + 1;
+      const o = { id: uid(), no: 'SO-' + date.slice(0, 7).replace('-', '') + '-' + pad(state.counters.opname), date, warehouseId: wh, category: '', note: wh === 'toko' ? 'Opname akhir bulan' : 'Cek gudang', status: 'draft',
+        items: state.products.slice().sort((a, b) => a.name.localeCompare(b.name)).map((p) => ({ productId: p.id, name: p.name, sku: p.sku, unit: p.unit, system: stockAt(p, wh), counted: '' })) };
+      o.items.forEach((i, k) => { if (k < counts.length && counts[k] !== null) i.counted = Math.max(0, i.system + counts[k]); });
+      state.opnames.push(o);
+      return o;
+    };
+    const opDate = addDays(dateAt(0, 1), -1);
+    if (opDate <= t) applyOpname(mkOpname(opDate, 'toko', [-1, 0, 0, -1, -3, 0, 0, 1]));
+    mkOpname(t, 'main', [0, 0, null, null, null, null, null, null]);
 
     // Catatan utang/piutang di luar faktur
     const addDebt = (kind, date, party, description, total, dueDate, cash) => {

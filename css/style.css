@@ -296,3 +296,10 @@ td.actions .btn { margin-left: 4px; }
 label.check { display: flex; gap: 8px; align-items: center; color: var(--text); font-weight: 500; }
 label.check input { width: auto; }
 input.rqty.text-red { border-color: #ef4444; }
+
+/* Stok opname */
+tr.flash td { animation: flash 0.8s ease; }
+@keyframes flash { from { background: #fef08a; } to { background: transparent; } }
+.op-sheet { width: 100%; border-collapse: collapse; font-size: 12px; }
+.op-sheet th, .op-sheet td { border: 1px solid #9ca3af; padding: 6px 8px; text-align: left; }
+.op-sheet td { height: 22px; }

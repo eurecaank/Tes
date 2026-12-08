@@ -11,6 +11,7 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 | **Data Barang** | Tambah/edit/hapus barang (SKU, kategori, satuan, harga beli/jual, margin, stok minimum), filter, export CSV |
 | **Gudang** | Banyak gudang/toko/cabang: stok tiap barang dicatat per lokasi, nilai persediaan per gudang, matriks stok barang × gudang (klik angka untuk penyesuaian), gudang default & gudang kasir |
 | **Transfer Stok** | Pindahkan barang antar gudang dengan nomor otomatis (TRF-YYYYMM-0001), cek stok di gudang asal, isi otomatis barang yang menipis di tujuan, cetak surat jalan, batalkan transfer |
+| **Stok Opname** | Penghitungan fisik massal per gudang (semua barang atau per kategori), simpan draft & lanjutkan, input cepat dengan scan barcode (+1 per scan), filter belum dihitung/ada selisih, mode tanpa stok sistem, cetak lembar hitung & berita acara, selisih otomatis menyesuaikan stok dan masuk laba rugi |
 | **Mutasi Stok** | Riwayat stok masuk/keluar per gudang, transfer, penyesuaian & stok opname |
 | **Kasir (POS)** | Layar kasir cepat: klik barang atau scan barcode, ubah jumlah, diskon Rp/%, Tunai/QRIS/Transfer/Kartu, tombol uang pas & kembalian, struk thermal 58/80 mm, tahan transaksi, kirim struk via WhatsApp, rekap/tutup kasir harian, pintasan keyboard |
 | **Penjualan** | Faktur dengan banyak item, diskon, metode bayar, **lunas atau tempo (dengan DP & jatuh tempo)**; stok & kas otomatis; cetak faktur |
@@ -42,6 +43,15 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 6. Transfer bisa dihapus selama stok di gudang tujuan belum terpakai. Gudang hanya bisa dihapus jika stoknya sudah kosong.
 
 Catatan: stok minimum berlaku untuk total semua gudang. Transfer tidak memengaruhi kas maupun laba rugi.
+
+## Cara Stok Opname
+
+1. Buka **Stok Opname** → **+ Opname Baru**. Pilih gudang, tanggal, dan cakupan (semua barang atau satu kategori).
+2. Opsional: klik **🖨** untuk mencetak lembar hitung (disarankan *tanpa stok sistem*), lalu bawa ke gudang.
+3. Isi jumlah fisik di layar hitung: ketik, atau scan barcode/SKU (tiap scan menambah 1). Klik **Simpan Draft** untuk melanjutkan nanti. Kasir tetap boleh berjualan selama penghitungan.
+4. **Selesaikan Opname**: selisih (fisik − stok sistem saat sesi dibuat) ditambahkan ke stok terkini, jadi penjualan selama penghitungan tetap terhitung. Barang yang tidak diisi tidak diubah.
+5. Nilai selisih (selisih × harga pokok) masuk laporan laba rugi sebagai **Selisih Stok**. Penyesuaian satuan dari Data Barang/Gudang juga dicatat di sana.
+6. Cetak **Berita Acara** atau export CSV. Opname yang sudah selesai bisa dibatalkan selama stok tambahannya belum terpakai.
 
 ## Cara Kerja Retur
 
