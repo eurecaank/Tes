@@ -397,3 +397,20 @@ label.inline { display: inline-flex; align-items: center; gap: 6px; margin: 0; f
 .day-chip { border: 1px solid var(--border); border-radius: 999px; padding: 4px 10px; font-size: 13px; }
 .day-chip.active { background: #eef2ff; border-color: var(--primary); }
 label.chip { margin: 0; font-weight: 400; }
+
+/* Grafik tren */
+.trend-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px 20px; margin: 6px 0 14px; }
+.trend-num { font-size: 20px; font-weight: 700; margin: 2px 0; }
+.viz-wrap { position: relative; }
+.viz-axis { font-size: 11px; fill: var(--muted); font-variant-numeric: tabular-nums; }
+.viz-val { font-size: 11px; fill: var(--text); font-weight: 600; }
+.viz-hit { outline: none; cursor: crosshair; }
+.viz-hit:focus-visible { stroke: var(--primary); stroke-width: 1; }
+.viz-legend { display: flex; gap: 16px; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+.viz-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.viz-sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.viz-tip { position: absolute; z-index: 5; pointer-events: none; background: #fff; border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.12); padding: 8px 10px; font-size: 12px; min-width: 150px; }
+.viz-tip-title { font-weight: 600; margin-bottom: 4px; }
+.viz-tip-row { display: flex; align-items: center; gap: 6px; line-height: 1.6; }
+.viz-tip-row strong { font-variant-numeric: tabular-nums; }
+.viz-tip-row span:last-child { color: var(--muted); }

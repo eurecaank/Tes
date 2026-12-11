@@ -4543,6 +4543,155 @@
   }
   const fmtPct = (v) => (v === null ? '—' : (v * 100).toLocaleString('id-ID', { maximumFractionDigits: 1 }) + '%');
 
+  // ---------- Tren penjualan (grafik SVG tanpa pustaka) ----------
+  // Pendapatan & laba kotor bersih (diskon, promo & retur sudah diperhitungkan — sama dengan laba rugi).
+  const VIZ = { s1: '#257de0', s2: '#f47230', grid: '#e5e7eb', axis: '#6b7280', text: '#1f2937' };
+  /** Format ringkas untuk sumbu: 0, 500 rb, 1,2 jt, 3 M. */
+  function compactRp(v) {
+    const a = Math.abs(v), sg = v < 0 ? '−' : '';
+    if (a >= 1e9) return sg + (a / 1e9).toLocaleString('id-ID', { maximumFractionDigits: 1 }) + ' M';
+    if (a >= 1e6) return sg + (a / 1e6).toLocaleString('id-ID', { maximumFractionDigits: 1 }) + ' jt';
+    if (a >= 1e3) return sg + (a / 1e3).toLocaleString('id-ID', { maximumFractionDigits: 1 }) + ' rb';
+    return sg + fmtNum(Math.round(a));
+  }
+  function niceTicks(min, max, count = 4) {
+    if (max === min) max = min + 1;
+    const raw = (max - min) / count, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+    const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw);
+    const lo = Math.floor(min / step) * step, hi = Math.ceil(max / step) * step;
+    const out = [];
+    for (let v = lo; v <= hi + step / 2; v += step) out.push(round2(v));
+    return out;
+  }
+  const svgEl = (tag, attrs) => { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; };
+  const mondayOf = (d) => { const x = new Date(d + 'T00:00:00'); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return isoDate(x); };
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+  const DAY_LONG = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+  const shortDate = (d) => +d.slice(8) + ' ' + MONTHS[+d.slice(5, 7) - 1];
+
+  function trendData(from, to, gran) {
+    const lines = salesLines(from, to);
+    const dates = state.sales.map((s) => s.date).filter((d) => (!from || d >= from) && (!to || d <= to));
+    const first = from || dates.concat(lines.map((l) => l.date)).sort()[0] || today();
+    const last = to || today();
+    const keyOf = (d) => (gran === 'day' ? d : gran === 'week' ? mondayOf(d) : d.slice(0, 7));
+    const buckets = new Map();
+    for (let d = first, guard = 0; d <= last && guard < 4000; d = addDays(d, 1), guard++) {
+      const k = keyOf(d);
+      if (!buckets.has(k)) buckets.set(k, { key: k, start: d, end: d, revenue: 0, cogs: 0, count: 0 });
+      buckets.get(k).end = d;
+    }
+    lines.forEach((l) => { const b = buckets.get(keyOf(l.date)); if (b) { b.revenue += l.revenue; b.cogs += l.cogs; } });
+    dates.forEach((d) => { const b = buckets.get(keyOf(d)); if (b) b.count++; });
+    return [...buckets.values()].map((b) => Object.assign(b, {
+      revenue: round2(b.revenue), profit: round2(b.revenue - b.cogs),
+      label: gran === 'day' ? shortDate(b.start) : gran === 'week' ? shortDate(b.start) + (b.end !== b.start ? '–' + shortDate(b.end) : '') : MONTHS[+b.key.slice(5) - 1] + ' ' + b.key.slice(0, 4),
+      tick: gran === 'month' ? MONTHS[+b.key.slice(5) - 1] + (b.key.slice(5) === '01' ? ' ' + b.key.slice(2, 4) : '') : shortDate(b.start),
+    }));
+  }
+
+  /** Tooltip bersama: isi dibangun dengan textContent (tanpa HTML dari data). */
+  function showTip(tip, host, x, y, title, rows) {
+    tip.textContent = '';
+    const h = document.createElement('div'); h.className = 'viz-tip-title'; h.textContent = title; tip.appendChild(h);
+    rows.forEach(([color, label, value]) => {
+      const r = document.createElement('div'); r.className = 'viz-tip-row';
+      if (color) { const sw = document.createElement('span'); sw.className = 'viz-sw'; sw.style.background = color; r.appendChild(sw); }
+      const v = document.createElement('strong'); v.textContent = value;
+      const l = document.createElement('span'); l.textContent = label;
+      r.append(v, l); tip.appendChild(r);
+    });
+    tip.hidden = false;
+    const W = host.clientWidth, tw = tip.offsetWidth;
+    tip.style.left = Math.max(0, Math.min(W - tw, x + 14 > W - tw ? x - tw - 14 : x + 14)) + 'px';
+    tip.style.top = Math.max(0, y - 10) + 'px';
+  }
+
+  /** Grafik garis (satu sumbu Rp). series: [{key, name, color, area}] */
+  function lineChart(host, data, series, onHover) {
+    host.textContent = '';
+    const W = Math.max(320, host.clientWidth), H = 260, m = { l: 58, r: 18, t: 14, b: 30 };
+    const pw = W - m.l - m.r, ph = H - m.t - m.b;
+    const vals = data.flatMap((d) => series.map((s) => d[s.key]));
+    const ticks = niceTicks(Math.min(0, ...vals), Math.max(0, ...vals));
+    const y0 = ticks[0], y1 = ticks[ticks.length - 1];
+    const Y = (v) => m.t + ph - ((v - y0) / (y1 - y0)) * ph;
+    const X = (i) => m.l + (data.length === 1 ? pw / 2 : (i / (data.length - 1)) * pw);
+    const svg = svgEl('svg', { width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Grafik tren ' + series.map((s) => s.name).join(' dan ') });
+    ticks.forEach((t) => {
+      svg.appendChild(svgEl('line', { x1: m.l, x2: W - m.r, y1: Y(t), y2: Y(t), stroke: t === 0 && y0 < 0 ? '#9ca3af' : VIZ.grid, 'stroke-width': 1 }));
+      const tx = svgEl('text', { x: m.l - 8, y: Y(t) + 4, 'text-anchor': 'end', class: 'viz-axis' }); tx.textContent = compactRp(t); svg.appendChild(tx);
+    });
+    const every = Math.max(1, Math.ceil(data.length / Math.max(2, Math.floor(pw / 70))));
+    data.forEach((d, i) => {
+      if (i % every && i !== data.length - 1) return;
+      if (i !== data.length - 1 && data.length - 1 - i < every * 0.6) return; // jangan bertabrakan dengan label terakhir
+      const tx = svgEl('text', { x: X(i), y: H - 8, 'text-anchor': data.length === 1 ? 'middle' : i === 0 ? 'start' : i === data.length - 1 ? 'end' : 'middle', class: 'viz-axis' });
+      tx.textContent = d.tick; svg.appendChild(tx);
+    });
+    const path = (key) => data.map((d, i) => (i ? 'L' : 'M') + X(i).toFixed(1) + ' ' + Y(d[key]).toFixed(1)).join(' ');
+    series.forEach((s) => {
+      if (s.area && data.length > 1) svg.appendChild(svgEl('path', { d: path(s.key) + ` L${X(data.length - 1)} ${Y(Math.max(0, y0))} L${X(0)} ${Y(Math.max(0, y0))} Z`, fill: s.color, opacity: 0.1 }));
+    });
+    series.forEach((s) => {
+      svg.appendChild(svgEl('path', { d: path(s.key), fill: 'none', stroke: s.color, 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
+      const li = data.length - 1;
+      svg.appendChild(svgEl('circle', { cx: X(li), cy: Y(data[li][s.key]), r: 4, fill: s.color, stroke: '#fff', 'stroke-width': 2 }));
+    });
+    const cross = svgEl('line', { y1: m.t, y2: m.t + ph, stroke: VIZ.axis, 'stroke-width': 1, visibility: 'hidden' });
+    svg.appendChild(cross);
+    const dots = series.map((s) => { const c = svgEl('circle', { r: 5, fill: s.color, stroke: '#fff', 'stroke-width': 2, visibility: 'hidden' }); svg.appendChild(c); return c; });
+    const hit = svgEl('rect', { x: m.l - 10, y: m.t, width: pw + 20, height: ph, fill: 'transparent', tabindex: 0, class: 'viz-hit' });
+    svg.appendChild(hit);
+    host.appendChild(svg);
+    let cur = -1;
+    const show = (i) => {
+      cur = Math.max(0, Math.min(data.length - 1, i));
+      cross.setAttribute('x1', X(cur)); cross.setAttribute('x2', X(cur)); cross.setAttribute('visibility', 'visible');
+      dots.forEach((c, k) => { c.setAttribute('cx', X(cur)); c.setAttribute('cy', Y(data[cur][series[k].key])); c.setAttribute('visibility', 'visible'); });
+      onHover(cur, X(cur), Math.min(...series.map((s) => Y(data[cur][s.key]))));
+    };
+    const hide = () => { cross.setAttribute('visibility', 'hidden'); dots.forEach((c) => c.setAttribute('visibility', 'hidden')); onHover(-1); };
+    hit.addEventListener('pointermove', (e) => { const r = svg.getBoundingClientRect(); const x = e.clientX - r.left; show(data.length === 1 ? 0 : Math.round(((x - m.l) / pw) * (data.length - 1))); });
+    hit.addEventListener('pointerleave', hide);
+    hit.addEventListener('blur', hide);
+    hit.addEventListener('focus', () => show(cur < 0 ? data.length - 1 : cur));
+    hit.addEventListener('keydown', (e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); show(cur + (e.key === 'ArrowLeft' ? -1 : 1)); } });
+  }
+
+  /** Grafik kolom satu seri. items: [{label, value, tip:[...rows], title}] */
+  function columnChart(host, items, color, fmtTick, fmtVal, tip, wrap) {
+    host.textContent = '';
+    const W = Math.max(260, host.clientWidth), H = 190, m = { l: 46, r: 8, t: 20, b: 26 };
+    const pw = W - m.l - m.r, ph = H - m.t - m.b;
+    const ticks = niceTicks(0, Math.max(0, ...items.map((x) => x.value)), 3);
+    const y1 = ticks[ticks.length - 1];
+    const Y = (v) => m.t + ph - (v / y1) * ph;
+    const band = pw / items.length, bw = Math.min(24, band - 2);
+    const svg = svgEl('svg', { width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: 'img' });
+    ticks.forEach((t) => {
+      svg.appendChild(svgEl('line', { x1: m.l, x2: W - m.r, y1: Y(t), y2: Y(t), stroke: VIZ.grid, 'stroke-width': 1 }));
+      const tx = svgEl('text', { x: m.l - 6, y: Y(t) + 4, 'text-anchor': 'end', class: 'viz-axis' }); tx.textContent = fmtTick(t); svg.appendChild(tx);
+    });
+    const maxI = items.reduce((b, x, i) => (x.value > items[b].value ? i : b), 0);
+    const labelEvery = Math.max(1, Math.ceil(items.length / Math.floor(pw / 26)));
+    items.forEach((it, i) => {
+      const cx = m.l + band * i + band / 2, x = cx - bw / 2, top = Y(it.value), base = Y(0), h = base - top;
+      if (h > 0) {
+        const r = Math.min(4, h, bw / 2);
+        svg.appendChild(svgEl('path', { d: `M${x} ${base} V${top + r} Q${x} ${top} ${x + r} ${top} H${x + bw - r} Q${x + bw} ${top} ${x + bw} ${top + r} V${base} Z`, fill: color }));
+      }
+      if (i === maxI && it.value > 0) { const t = svgEl('text', { x: cx, y: top - 6, 'text-anchor': 'middle', class: 'viz-val' }); t.textContent = fmtVal(it.value); svg.appendChild(t); }
+      if (i % labelEvery === 0) { const t = svgEl('text', { x: cx, y: H - 8, 'text-anchor': 'middle', class: 'viz-axis' }); t.textContent = it.label; svg.appendChild(t); }
+      const hit = svgEl('rect', { x: m.l + band * i, y: m.t, width: band, height: ph, fill: 'transparent', tabindex: 0, class: 'viz-hit' });
+      const on = () => { const hr = host.getBoundingClientRect(), wr = wrap.getBoundingClientRect(); showTip(tip, wrap, hr.left - wr.left + cx, hr.top - wr.top + top, it.title, it.tip); };
+      hit.addEventListener('pointerenter', on); hit.addEventListener('focus', on);
+      hit.addEventListener('pointerleave', () => (tip.hidden = true)); hit.addEventListener('blur', () => (tip.hidden = true));
+      svg.appendChild(hit);
+    });
+    host.appendChild(svg);
+  }
+
   function renderReports(el) {
     const m = monthKey(today());
     const ana = { tab: 'item', sort: 'profit', q: '', cat: '', all: false };
@@ -4567,6 +4716,80 @@
       if (p === 'all') { $('#from').value = ''; $('#to').value = ''; }
       draw();
     };
+
+    const trend = { gran: '', table: false };
+    const drawTrend = (from, to) => {
+      const card = $('#trendCard');
+      if (!card) return;
+      const P = can('profit');
+      const inR = (d) => (!from || d >= from) && (!to || d <= to);
+      const sales = state.sales.filter((s) => inR(s.date));
+      const first = from || sales.map((s) => s.date).sort()[0] || today();
+      const last = to || today();
+      const span = Math.max(1, daysBetween(first, last) + 1);
+      const auto = span <= 62 ? 'day' : span <= 210 ? 'week' : 'month';
+      const gran = trend.gran || auto;
+      const data = trendData(from, to, gran);
+      const lines = salesLines(from, to);
+      const rev = round2(lines.reduce((a, l) => a + l.revenue, 0)), prof = round2(rev - lines.reduce((a, l) => a + l.cogs, 0));
+      const best = data.reduce((b, d) => (!b || d.revenue > b.revenue ? d : b), null);
+      let change = '';
+      if (from && to) {
+        const pf = addDays(from, -span), pt = addDays(from, -1);
+        const prev = profitLoss(pf, pt).revenue;
+        change = prev > 0 ? (() => { const c = (rev - prev) / prev; return `<span class="${c >= 0 ? 'text-green' : 'text-red'}">${c >= 0 ? '▲ naik' : '▼ turun'} ${fmtPct(Math.abs(c))}</span> dari ${rupiah(prev)} (${fmtDate(pf)} – ${fmtDate(pt)})`; })()
+          : `Periode sebelumnya (${fmtDate(pf)} – ${fmtDate(pt)}) belum ada penjualan`;
+      }
+      const series = [{ key: 'revenue', name: 'Pendapatan', color: VIZ.s1, area: true }].concat(P ? [{ key: 'profit', name: 'Laba kotor', color: VIZ.s2 }] : []);
+      const granName = { day: 'harian', week: 'mingguan', month: 'bulanan' }[gran];
+      // pola per hari (Senin dulu) & jam ramai
+      const wdRev = [0, 0, 0, 0, 0, 0, 0], wdCnt = [0, 0, 0, 0, 0, 0, 0], wdTrx = [0, 0, 0, 0, 0, 0, 0];
+      for (let d = first, g = 0; d <= last && g < 4000; d = addDays(d, 1), g++) wdCnt[new Date(d + 'T00:00:00').getDay()]++;
+      lines.forEach((l) => (wdRev[new Date(l.date + 'T00:00:00').getDay()] += l.revenue));
+      sales.forEach((s) => wdTrx[new Date(s.date + 'T00:00:00').getDay()]++);
+      const wd = [1, 2, 3, 4, 5, 6, 0].map((k) => ({ label: DAY_NAMES[k], value: wdCnt[k] ? round2(wdRev[k] / wdCnt[k]) : 0, title: DAY_LONG[k],
+        tip: [[VIZ.s1, 'rata-rata pendapatan', rupiah(wdCnt[k] ? wdRev[k] / wdCnt[k] : 0)], ['', 'transaksi (' + wdCnt[k] + ' hari)', fmtNum(wdTrx[k])]] }));
+      const hrs = {};
+      sales.filter((s) => s.time).forEach((s) => { const h = +s.time.slice(0, 2); const x = hrs[h] || (hrs[h] = { n: 0, amt: 0 }); x.n++; x.amt += s.total; });
+      const hk = Object.keys(hrs).map(Number);
+      const hourItems = hk.length ? Array.from({ length: Math.max(...hk) - Math.min(...hk) + 1 }, (_, i) => Math.min(...hk) + i)
+        .map((h) => ({ label: pad(h, 2), value: (hrs[h] || {}).n || 0, title: `Jam ${pad(h, 2)}.00–${pad(h, 2)}.59`, tip: [[VIZ.s1, 'transaksi', fmtNum((hrs[h] || {}).n || 0)], ['', 'penjualan', rupiah((hrs[h] || {}).amt || 0)]] })) : [];
+      const peak = hourItems.reduce((b, x) => (!b || x.value > b.value ? x : b), null);
+
+      card.innerHTML = `
+        <div class="toolbar"><div><h3 style="margin:0">Tren Penjualan</h3><div class="muted" style="font-size:13px">${fmtDate(first)} – ${fmtDate(last)} · per ${granName.replace('an', '')}${gran === 'day' ? '' : ''}</div></div><span class="spacer"></span>
+          <select id="trGran" title="Kelompokkan per"><option value="">Otomatis (${{ day: 'harian', week: 'mingguan', month: 'bulanan' }[auto]})</option><option value="day" ${trend.gran === 'day' ? 'selected' : ''}>Harian</option><option value="week" ${trend.gran === 'week' ? 'selected' : ''}>Mingguan</option><option value="month" ${trend.gran === 'month' ? 'selected' : ''}>Bulanan</option></select>
+          <button class="btn btn-sm" id="trTable">${trend.table ? '📈 Grafik' : '▦ Tabel'}</button></div>
+        <div class="trend-stats">
+          <div><div class="stat-label">Pendapatan bersih</div><div class="trend-num">${rupiah(rev)}</div><div class="stat-sub">${change || '&nbsp;'}</div></div>
+          ${P ? `<div><div class="stat-label">Laba kotor</div><div class="trend-num ${prof < 0 ? 'text-red' : ''}">${rupiah(prof)}</div><div class="stat-sub">margin ${fmtPct(rev > 0 ? prof / rev : null)}</div></div>` : ''}
+          <div><div class="stat-label">Transaksi</div><div class="trend-num">${fmtNum(sales.length)}</div><div class="stat-sub">rata-rata ${rupiah(sales.length ? rev / sales.length : 0)} / transaksi</div></div>
+          <div><div class="stat-label">Rata-rata per hari</div><div class="trend-num">${rupiah(rev / span)}</div><div class="stat-sub">${fmtNum(span)} hari</div></div>
+          <div><div class="stat-label">${gran === 'day' ? 'Hari' : gran === 'week' ? 'Minggu' : 'Bulan'} terbaik</div><div class="trend-num">${best && best.revenue > 0 ? esc(best.label) : '—'}</div><div class="stat-sub">${best && best.revenue > 0 ? rupiah(best.revenue) : '&nbsp;'}</div></div>
+        </div>
+        ${!sales.length && !lines.length ? '<div class="empty">Belum ada penjualan pada periode ini.</div>' : `
+        ${series.length > 1 && !trend.table ? `<div class="viz-legend">${series.map((s) => `<span><i class="viz-sw" style="background:${s.color}"></i>${s.name}</span>`).join('')}</div>` : ''}
+        <div class="viz-wrap" id="trWrap">${trend.table ? `<div class="table-wrap" style="max-height:340px"><table><thead><tr><th>Periode</th><th class="num">Transaksi</th><th class="num">Pendapatan</th>${P ? '<th class="num">Laba kotor</th>' : ''}</tr></thead><tbody>${data.slice().reverse().map((d) => `<tr><td>${esc(d.label)}</td><td class="num">${fmtNum(d.count)}</td><td class="num">${rupiah(d.revenue)}</td>${P ? `<td class="num ${d.profit < 0 ? 'text-red' : ''}">${rupiah(d.profit)}</td>` : ''}</tr>`).join('')}</tbody></table></div>` : '<div id="trChart"></div>'}<div class="viz-tip" hidden></div></div>
+        <div class="grid grid-2 mt">
+          <div class="viz-wrap" id="wdWrap"><div class="stat-label">Rata-rata pendapatan per hari</div><div class="muted" style="font-size:12px">hari apa yang paling ramai</div><div id="wdChart"></div><div class="viz-tip" hidden></div></div>
+          <div class="viz-wrap" id="hrWrap"><div class="stat-label">Jam ramai</div><div class="muted" style="font-size:12px">${peak && peak.value ? `jumlah transaksi per jam · tersibuk jam ${peak.label}.00` : 'jumlah transaksi per jam'}</div>${hourItems.length ? '<div id="hrChart"></div>' : '<div class="empty" style="padding:30px 0">Belum ada data jam transaksi.</div>'}<div class="viz-tip" hidden></div></div>
+        </div>`}`;
+      $('#trGran', card).onchange = (e) => { trend.gran = e.target.value; drawTrend(from, to); };
+      $('#trTable', card).onclick = () => { trend.table = !trend.table; drawTrend(from, to); };
+      if ($('#trChart', card)) {
+        const wrap = $('#trWrap', card), tip = $('.viz-tip', wrap);
+        lineChart($('#trChart', card), data, series, (i, x, y) => {
+          if (i < 0) { tip.hidden = true; return; }
+          const d = data[i];
+          showTip(tip, wrap, x, y, d.label + (gran === 'day' ? ' (' + DAY_LONG[new Date(d.start + 'T00:00:00').getDay()] + ')' : ''),
+            series.map((s) => [s.color, s.name.toLowerCase(), rupiah(d[s.key])]).concat([['', 'transaksi', fmtNum(d.count)]]));
+        });
+      }
+      const col = (id, items, fmtT, fmtV) => { const host = $('#' + id, card); if (!host) return; const wrap = host.parentElement; columnChart(host, items, VIZ.s1, fmtT, fmtV, $('.viz-tip', wrap), wrap); };
+      col('wdChart', wd, compactRp, compactRp);
+      col('hrChart', hourItems, (v) => fmtNum(v), (v) => fmtNum(v));
+    };
+    renderReports.redrawTrend = () => drawTrend($('#from') ? $('#from').value : '', $('#to') ? $('#to').value : '');
 
     const drawAna = (from, to, pl, refocus) => {
       const card = $('#anaCard');
@@ -4702,7 +4925,9 @@
           ${row('<strong>Kekayaan Bersih (Ekuitas)</strong>', balance() + outstanding('receivable') + inventoryValue() - outstanding('payable'), 'total')}
         </div>
 
+        <div class="card" style="grid-column:1/-1" id="trendCard"></div>
         <div class="card" style="grid-column:1/-1" id="anaCard"></div>`;
+      drawTrend(from, to);
       drawAna(from, to, pl);
 
       $('#plCsv').onclick = () => {
@@ -5145,6 +5370,8 @@
   });
   $('#menuBtn').onclick = () => $('#sidebar').classList.toggle('open');
   window.addEventListener('hashchange', () => { closeModal(); render(); });
+  let resizeT;
+  window.addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTimeout(() => { if ($('#trendCard') && renderReports.redrawTrend) renderReports.redrawTrend(); }, 150); });
   $('#todayLabel').textContent = new Date().toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 
   render();

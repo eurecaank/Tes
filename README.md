@@ -27,7 +27,7 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 | **Surat Tagihan** | Surat resmi A4 per pelanggan: kop surat, nomor surat otomatis, rincian tagihan, jumlah terbilang, info rekening, tanda tangan; 3 tingkat (Tagihan, Pengingat Kedua, Peringatan Terakhir) yang disarankan otomatis dari riwayat; cetak satuan atau massal; simpan sebagai PDF |
 | **Pengingat WhatsApp** | Ingatkan pelanggan per faktur atau massal (satu pesan per pelanggan berisi semua tagihannya), buku kontak WhatsApp, riwayat pengingat, ringkasan jatuh tempo harian ke WhatsApp pemilik, template pesan & info rekening bisa diatur |
 | **Utang** | Kewajiban ke pemasok/kreditur: sisa, jatuh tempo, umur utang, bayar bertahap, utang lain (pinjaman bank, saldo awal) |
-| **Laporan** | Laba rugi (pendapatan, HPP, laba kotor, beban, laba bersih), ringkasan arus kas, posisi keuangan (kas, piutang, persediaan, utang, ekuitas), analisis laba per barang / kategori / pelanggan / kasir dan barang tidak laku |
+| **Laporan** | Laba rugi (pendapatan, HPP, laba kotor, beban, laba bersih), ringkasan arus kas, posisi keuangan (kas, piutang, persediaan, utang, ekuitas), grafik tren penjualan (harian/mingguan/bulanan, dibanding periode sebelumnya, pola per hari & jam ramai), analisis laba per barang / kategori / pelanggan / kasir dan barang tidak laku |
 | **Pengguna & Hak Akses** | Login PIN per karyawan dengan 4 peran (Pemilik, Admin, Kasir, Staf Gudang), menu dibatasi sesuai peran, hanya Pemilik/Admin yang boleh menghapus data & melihat laba, setiap transaksi tercatat "dicatat oleh" (nama kasir tampil di struk), rekap kasir per kasir, log aktivitas, kunci otomatis, kode pemulihan PIN |
 | **Pengaturan** | Profil bisnis & logo, tanda tangan/cap untuk surat, kategori keuangan, backup/restore JSON, data contoh, reset |
 
@@ -77,6 +77,28 @@ Tanpa pengguna, aplikasi terbuka seperti biasa. Untuk mengaktifkan login:
    - SKU kosong untuk barang baru dibuat otomatis.
 6. **Stok** hanya dipakai sebagai stok awal barang baru, dan masuk ke gudang yang dipilih atau ke kolom stok per gudang. Untuk barang yang sudah ada, ubah stok lewat **Stok Opname** supaya selisihnya tercatat.
 7. File hasil **Export CSV** bisa diedit lalu diimpor kembali. Cara ini praktis untuk mengubah banyak harga sekaligus.
+
+## Tren Penjualan
+
+Ada di **Laporan**, mengikuti periode yang dipilih.
+
+**Ringkasan angka:**
+- Pendapatan bersih, dibandingkan dengan periode sebelumnya yang sama panjang (▲ naik / ▼ turun).
+- Laba kotor dan margin.
+- Jumlah transaksi dan rata-rata per transaksi.
+- Rata-rata per hari.
+- Hari, minggu, atau bulan terbaik.
+
+**Grafik garis Pendapatan & Laba kotor:**
+- Pengelompokan harian, mingguan, atau bulanan. Otomatis menyesuaikan panjang periode, dan bisa diganti.
+- Arahkan kursor (atau fokus lalu tekan ← →) untuk melihat angka tiap titik.
+- Tombol **▦ Tabel** menampilkan angkanya dalam tabel.
+
+**Pola penjualan:**
+- **Rata-rata pendapatan per hari** (Senin–Minggu), untuk melihat hari paling ramai.
+- **Jam ramai**, untuk mengatur jadwal kasir atau promo happy hour.
+
+Angkanya sudah bersih dari diskon, promo, dan retur, jadi totalnya sama dengan laporan laba rugi.
 
 ## Promo Otomatis (Kasir)
 
