@@ -73,6 +73,7 @@
     letters: [], // riwayat surat tagihan yang dicetak
     users: [], // pengguna & PIN (kosong = tanpa login)
     logs: [], // log aktivitas
+    promos: [], // promo otomatis kasir
     recovery: '', // hash kode pemulihan PIN pemilik
     counters: { sale: 0, purchase: 0, receivable: 0, payable: 0 },
   };
@@ -99,6 +100,7 @@
     s.opnames = s.opnames || [];
     s.users = s.users || [];
     s.logs = s.logs || [];
+    s.promos = s.promos || [];
     const defWh = (s.warehouses.find((w) => w.isDefault && !w.deleted) || s.warehouses[0]).id;
     s.products.forEach((p) => {
       if (!p.stocks) p.stocks = { [defWh]: p.stock || 0 };
@@ -844,6 +846,7 @@
     gudang: { title: 'Gudang & Lokasi Stok', render: renderWarehouses },
     transfer: { title: 'Transfer Stok', render: renderTransfers },
     kasir: { title: 'Kasir (POS)', render: renderPOS },
+    promo: { title: 'Promo & Diskon Otomatis', render: renderPromos },
     penjualan: { title: 'Penjualan', render: renderSales },
     pembelian: { title: 'Pembelian', render: renderPurchases },
     retur: { title: 'Retur Penjualan & Pembelian', render: renderReturns },
@@ -2601,6 +2604,7 @@
       const item = { productId: p.id, name: p.name, unit: f > 1 ? i.unit : p.unit, qty: i.qty, price: i.price };
       if (f > 1) item.factor = f;
       if (isSale && i.listPrice > i.price) item.listPrice = i.listPrice;
+      if (isSale && i.promoDisc) Object.assign(item, { promoDisc: i.promoDisc, promo: i.promo, promoId: i.promoId });
       const base = bq(i);
       const inUnit = f > 1 ? ` (${fmtNum(i.qty)} ${i.unit})` : '';
       if (isSale) {
@@ -2646,11 +2650,12 @@
         <p>${isSale ? 'Kepada' : 'Pemasok'}: <strong>${esc(inv.party) || 'Umum'}</strong>${multiWh() ? `<span class="muted no-print"> · ${isSale ? 'dari' : 'ke'} ${esc(whName(inv.warehouseId))}</span>` : ''}</p>
         <div class="table-wrap"><table>
           <thead><tr><th>Barang</th><th class="num">Qty</th><th class="num">Harga</th><th class="num">Subtotal</th></tr></thead>
-          <tbody>${inv.items.map((i) => `<tr><td>${esc(i.name)}</td><td class="num">${fmtNum(i.qty)} ${esc(i.unit)}</td><td class="num">${rupiah(i.price)}</td><td class="num">${rupiah(i.qty * i.price)}</td></tr>`).join('')}</tbody>
+          <tbody>${inv.items.map((i) => `<tr><td>${esc(i.name)}${i.promoDisc ? `<div class="muted" style="font-size:12px">🏷 ${esc(i.promo)} −${rupiah(i.promoDisc)}</div>` : ''}</td><td class="num">${fmtNum(i.qty)} ${esc(i.unit)}</td><td class="num">${rupiah(i.price)}</td><td class="num">${rupiah(i.qty * i.price)}</td></tr>`).join('')}</tbody>
         </table></div>
         <div class="totals">
           <div><span>Subtotal</span><span>${rupiah(inv.subtotal)}</span></div>
-          ${inv.discount ? `<div><span>Diskon</span><span>− ${rupiah(inv.discount)}</span></div>` : ''}
+          ${(inv.promos || []).map((x) => `<div><span>🏷 Promo ${esc(x.name)}</span><span>− ${rupiah(x.amount)}</span></div>`).join('')}
+          ${manualDisc(inv) ? `<div><span>Diskon</span><span>− ${rupiah(manualDisc(inv))}</span></div>` : ''}
           <div class="grand"><span>Total</span><span>${rupiah(inv.total)}</span></div>
           ${inv.returned ? `<div><span>Retur (${returnsOf(inv).map((r) => esc(r.no)).join(', ')})</span><span>− ${rupiah(inv.returned)}</span></div>` : ''}
           <div><span>Sudah dibayar${paidOf(inv) !== inv.payments.filter((p) => p.amount > 0).reduce((a, p) => a + p.amount, 0) ? ' (bersih)' : ''}</span><span>${rupiah(paidOf(inv))}</span></div>
@@ -2786,7 +2791,8 @@
     const restock = isSale ? !!o.restock : true;
     const items = o.items.map(({ line, qty }) => {
       const it = inv.items[line];
-      return Object.assign({ line, productId: it.productId, name: it.name, unit: it.unit, qty, price: round2(it.price * f), cost: isSale ? it.cost : round2(it.price * f) }, fac(it) > 1 ? { factor: fac(it) } : {});
+      const net = round2(netUnitPrice(inv, it));
+      return Object.assign({ line, productId: it.productId, name: it.name, unit: it.unit, qty, price: net, cost: isSale ? it.cost : net }, fac(it) > 1 ? { factor: fac(it) } : {});
     });
     const total = round2(Math.min(items.reduce((a, i) => a + i.qty * i.price, 0), inv.total - (inv.returned || 0)));
     const { cut, refund } = returnSettlement(inv, total);
@@ -2915,7 +2921,7 @@
         let total = 0;
         $$('.rqty', body).forEach((inp) => {
           const it = cur.items[+inp.dataset.line];
-          const v = round2(num(inp.value) * it.price * f);
+          const v = round2(num(inp.value) * round2(netUnitPrice(cur, it)));
           total += v;
           $('.rval', inp.closest('tr')).textContent = v ? rupiah(v) : '-';
           inp.classList.toggle('text-red', num(inp.value) > +inp.max);
@@ -2923,7 +2929,7 @@
         total = round2(total);
         const st = returnSettlement(cur, total);
         $('#rsum', body).innerHTML = total ? `
-          <div><span>Nilai retur${f < 1 ? ' <span class="muted">(setelah diskon faktur)</span>' : ''}</span><strong>${rupiah(total)}</strong></div>
+          <div><span>Nilai retur${f < 1 ? ' <span class="muted">(setelah diskon/promo)</span>' : ''}</span><strong>${rupiah(total)}</strong></div>
           ${st.cut ? `<div><span>Memotong sisa tagihan ${esc(cur.no)}</span><span>${rupiah(st.cut)}</span></div>` : ''}
           ${st.refund ? `<div><span>${isSale ? 'Uang dikembalikan ke pelanggan' : 'Uang dikembalikan pemasok'}</span><strong class="${isSale ? 'text-red' : 'text-green'}">${rupiah(st.refund)}</strong></div>` : ''}` : '<div class="muted">Isi jumlah barang yang diretur.</div>';
         $('#rmethod', body).hidden = !st.refund;
@@ -3122,13 +3128,270 @@
   }
 
   // =========================================================
+  // PROMO OTOMATIS (berlaku di kasir)
+  // =========================================================
+  // type: 'pct'  = diskon % harga barang       'rp'  = potongan Rp per satuan dasar
+  //       'bxgy' = beli X gratis Y (barang yang sama, satuan dasar)
+  //       'min'  = diskon belanja minimal (seluruh transaksi)
+  // Jadwal: start/end (tanggal), days (0=Minggu…6=Sabtu, kosong = setiap hari), timeFrom/timeTo (boleh lewat tengah malam).
+  // code: jika diisi, promo hanya berlaku setelah kode dimasukkan di kasir.
+  // Per baris dipilih SATU promo barang yang paling menguntungkan pembeli; promo barang tidak digabung
+  // dengan harga grosir — yang lebih murah yang dipakai. Promo belanja minimal dihitung setelah promo barang.
+  const PROMO_TYPES = { pct: 'Diskon % barang', rp: 'Potongan harga barang', bxgy: 'Beli X gratis Y', min: 'Diskon belanja minimal' };
+  const DAY_NAMES = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
+  const hhmm = (d) => pad(d.getHours(), 2) + ':' + pad(d.getMinutes(), 2);
+
+  function promoLive(pr, now = new Date()) {
+    if (!pr.active) return false;
+    const d = isoDate(now);
+    if (pr.start && d < pr.start) return false;
+    if (pr.end && d > pr.end) return false;
+    if (pr.days && pr.days.length && !pr.days.includes(now.getDay())) return false;
+    if (pr.timeFrom && pr.timeTo) {
+      const t = hhmm(now);
+      if (pr.timeFrom <= pr.timeTo ? !(t >= pr.timeFrom && t < pr.timeTo) : !(t >= pr.timeFrom || t < pr.timeTo)) return false;
+    }
+    return true;
+  }
+  function promoStatus(pr) {
+    if (!pr.active) return ['Nonaktif', 'badge-gray'];
+    if (pr.end && today() > pr.end) return ['Berakhir', 'badge-red'];
+    if (pr.start && today() < pr.start) return ['Terjadwal', 'badge-blue'];
+    return promoLive(pr) ? ['Berlaku sekarang', 'badge-green'] : ['Di luar jadwal', 'badge-yellow'];
+  }
+  const promoHits = (pr, p) => pr.type !== 'min' && (pr.scope === 'cat' ? (pr.cats || []).includes(p.category) : pr.scope === 'items' ? (pr.pids || []).includes(p.id) : true);
+  const codeOk = (pr, code) => !pr.code || pr.code.trim().toLowerCase() === String(code || '').trim().toLowerCase();
+  const livePromos = (code) => state.promos.filter((pr) => promoLive(pr) && codeOk(pr, code));
+
+  function promoRule(pr) {
+    if (pr.type === 'pct') return `Diskon ${fmtNum(pr.value)}%`;
+    if (pr.type === 'rp') return `Potongan ${rupiah(pr.value)} per satuan`;
+    if (pr.type === 'bxgy') return `Beli ${fmtNum(pr.buy)} gratis ${fmtNum(pr.free)}`;
+    return `Belanja ≥ ${rupiah(pr.minTotal)}: ${pr.mode === 'pct' ? `diskon ${fmtNum(pr.value)}%${pr.maxDisc ? ' (maks. ' + rupiah(pr.maxDisc) + ')' : ''}` : 'potongan ' + rupiah(pr.value)}`;
+  }
+  function promoScopeText(pr) {
+    if (pr.type === 'min') return 'Seluruh transaksi';
+    if (pr.scope === 'cat') return 'Kategori: ' + (pr.cats || []).join(', ');
+    if (pr.scope === 'items') { const n = (pr.pids || []).map((id) => (product(id) || {}).name).filter(Boolean); return n.length <= 3 ? n.join(', ') : n.slice(0, 3).join(', ') + ` +${n.length - 3} lainnya`; }
+    return 'Semua barang';
+  }
+  function promoSchedText(pr) {
+    const parts = [];
+    if (pr.start || pr.end) parts.push((pr.start ? fmtDate(pr.start) : '…') + ' – ' + (pr.end ? fmtDate(pr.end) : 'seterusnya'));
+    if (pr.days && pr.days.length && pr.days.length < 7) parts.push(pr.days.slice().sort().map((d) => DAY_NAMES[d]).join(', '));
+    if (pr.timeFrom && pr.timeTo) parts.push(pr.timeFrom + '–' + pr.timeTo);
+    return parts.join(' · ') || 'Setiap saat';
+  }
+
+  /** Potongan satu promo barang untuk satu baris (harga normal baris = qty × unitList). */
+  function lineDiscFor(pr, i, unitList) {
+    const lineList = i.qty * unitList;
+    let d = 0;
+    if (pr.type === 'pct') d = lineList * Math.min(100, pr.value) / 100;
+    else if (pr.type === 'rp') d = pr.value * bq(i);
+    else if (pr.type === 'bxgy' && fac(i) === 1) d = Math.floor(round2(i.qty) / (pr.buy + pr.free) + 1e-9) * pr.free * unitList;
+    return Math.round(Math.max(0, Math.min(d, lineList)));
+  }
+
+  /**
+   * Terapkan promo ke item keranjang (mengubah item): set price/listPrice/promoDisc/promo/promoId.
+   * Item harus sudah berharga eceran/grosir (repriceCart). Mengembalikan ringkasan promo.
+   */
+  function applyPromos(items, code) {
+    const live = livePromos(code);
+    const itemPromos = live.filter((pr) => pr.type !== 'min');
+    items.forEach((i) => {
+      delete i.promoDisc; delete i.promo; delete i.promoId;
+      const p = product(i.productId);
+      if (!p || !itemPromos.length) return;
+      const unitList = fac(i) > 1 ? i.price : (i.listPrice || i.price); // harga normal (tanpa grosir)
+      let best = null, bestD = 0;
+      itemPromos.forEach((pr) => { if (!promoHits(pr, p)) return; const d = lineDiscFor(pr, i, unitList); if (d > bestD) { best = pr; bestD = d; } });
+      if (!best) return;
+      // bandingkan dengan harga grosir: pakai yang total barisnya lebih murah
+      if (i.qty * unitList - bestD >= i.qty * i.price) return;
+      i.price = unitList;
+      i.promoDisc = bestD; i.promo = best.name; i.promoId = best.id;
+    });
+    const sub = items.reduce((a, i) => a + i.qty * i.price, 0);
+    const lineDisc = items.reduce((a, i) => a + (i.promoDisc || 0), 0);
+    const after = sub - lineDisc;
+    let trx = null;
+    live.filter((pr) => pr.type === 'min' && after >= pr.minTotal).forEach((pr) => {
+      let d = pr.mode === 'pct' ? after * Math.min(100, pr.value) / 100 : pr.value;
+      if (pr.mode === 'pct' && pr.maxDisc) d = Math.min(d, pr.maxDisc);
+      d = Math.round(Math.max(0, Math.min(d, after)));
+      if (d > 0 && (!trx || d > trx.amount)) trx = { id: pr.id, name: pr.name, amount: d };
+    });
+    // promo belanja minimal terdekat yang belum tercapai (untuk saran ke pembeli)
+    const next = live.filter((pr) => pr.type === 'min' && after < pr.minTotal).sort((a, b) => a.minTotal - b.minTotal)[0];
+    const byId = {};
+    items.forEach((i) => { if (i.promoDisc) { const x = byId[i.promoId] || (byId[i.promoId] = { id: i.promoId, name: i.promo, amount: 0 }); x.amount += i.promoDisc; } });
+    if (trx) byId[trx.id] = Object.assign({}, trx);
+    return { sub, lineDisc, trx, total: lineDisc + (trx ? trx.amount : 0), list: Object.values(byId), next: next ? { name: next.name, gap: next.minTotal - after, rule: promoRule(next) } : null };
+  }
+  /** Harga bersih per satuan setelah promo barang & diskon faktur — dipakai retur dan analisis laba. */
+  function netUnitPrice(inv, i) {
+    const lp = inv.items.reduce((a, x) => a + (x.promoDisc || 0), 0);
+    const base = (inv.subtotal ?? inv.items.reduce((a, x) => a + x.qty * x.price, 0)) - lp;
+    const f = base > 0 ? inv.total / base : 0;
+    return (i.price - (i.promoDisc || 0) / i.qty) * f;
+  }
+  /** Promo yang berlaku sekarang untuk barang ini tanpa kode (penanda di kasir). */
+  const promoBadge = (p) => { const pr = livePromos('').find((x) => !x.code && promoHits(x, p)); return pr ? promoRule(pr) : ''; };
+  function promoUsage(pr, from, to) {
+    let n = 0, amt = 0;
+    state.sales.forEach((s) => { if ((from && s.date < from) || (to && s.date > to)) return; const x = (s.promos || []).find((y) => y.id === pr.id); if (x) { n++; amt += x.amount; } });
+    return { n, amt };
+  }
+
+  function renderPromos(el) {
+    const m = monthKey(today());
+    const list = state.promos.slice().sort((a, b) => (promoStatus(a)[0] !== 'Berlaku sekarang') - (promoStatus(b)[0] !== 'Berlaku sekarang') || a.name.localeCompare(b.name));
+    const liveN = state.promos.filter((pr) => promoLive(pr)).length;
+    const usedMonth = state.sales.filter((s) => monthKey(s.date) === m).reduce((a, s) => a + (s.promos || []).reduce((b, x) => b + x.amount, 0), 0);
+    el.innerHTML = `
+      <div class="grid grid-4">
+        <div class="card"><div class="stat-label">Promo berlaku sekarang</div><div class="stat-value">${liveN}</div><div class="stat-sub">dari ${state.promos.length} promo</div></div>
+        <div class="card"><div class="stat-label">Potongan promo bulan ini</div><div class="stat-value">${rupiah(usedMonth)}</div><div class="stat-sub">sudah mengurangi pendapatan</div></div>
+        <div class="card"><div class="stat-label">Transaksi dengan promo (bulan ini)</div><div class="stat-value">${fmtNum(state.sales.filter((s) => monthKey(s.date) === m && (s.promos || []).length).length)}</div><div class="stat-sub">dari ${fmtNum(state.sales.filter((s) => monthKey(s.date) === m).length)} transaksi</div></div>
+      </div>
+      <div class="toolbar mt"><span class="muted" style="font-size:13px">Promo otomatis diterapkan di <a href="#kasir">Kasir</a>. Promo berkode hanya berlaku setelah kodenya dimasukkan.</span><span class="spacer"></span><button class="btn btn-primary" id="addPromo">+ Promo</button></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Promo</th><th>Aturan</th><th>Berlaku untuk</th><th>Jadwal</th><th>Status</th><th class="num">Dipakai bulan ini</th><th></th></tr></thead>
+        <tbody>${list.length ? list.map((pr) => { const st = promoStatus(pr); const u = promoUsage(pr, m + '-01', m + '-31'); return `<tr>
+          <td style="white-space:normal"><strong>${esc(pr.name)}</strong>${pr.code ? `<br><span class="promo-code">KODE: ${esc(pr.code)}</span>` : ''}</td>
+          <td style="white-space:normal">${esc(promoRule(pr))}</td>
+          <td style="white-space:normal;max-width:220px">${esc(promoScopeText(pr))}</td>
+          <td style="white-space:normal">${esc(promoSchedText(pr))}</td>
+          <td><span class="badge ${st[1]}">${st[0]}</span></td>
+          <td class="num">${u.n ? `${fmtNum(u.n)} trx<br><span class="muted" style="font-size:12px">${rupiah(u.amt)}</span>` : '<span class="muted">—</span>'}</td>
+          <td class="actions"><button class="btn btn-sm" data-tgl="${pr.id}">${pr.active ? 'Matikan' : 'Aktifkan'}</button><button class="btn btn-sm" data-edit="${pr.id}">Ubah</button><button class="btn btn-sm" data-dup="${pr.id}" title="Duplikat">⧉</button><button class="icon-btn" data-del="${pr.id}" title="Hapus">🗑</button></td></tr>`; }).join('')
+          : '<tr><td colspan="7" class="empty">Belum ada promo. Contoh: <em>Diskon 10% kategori Minuman setiap Jumat</em>, <em>Beli 2 gratis 1</em>, atau <em>Belanja ≥ Rp 100.000 potong Rp 5.000</em>.</td></tr>'}</tbody>
+      </table></div>`;
+    $('#addPromo').onclick = () => promoForm();
+    el.querySelector('tbody').onclick = (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      const pr = state.promos.find((x) => x.id === (b.dataset.tgl || b.dataset.edit || b.dataset.dup || b.dataset.del));
+      if (!pr) return;
+      if (b.dataset.tgl) { pr.active = !pr.active; logAct((pr.active ? 'Mengaktifkan' : 'Mematikan') + ' promo ' + pr.name); save(); render(); return; }
+      if (b.dataset.edit) return promoForm(pr);
+      if (b.dataset.dup) return promoForm(Object.assign(structuredClone(pr), { id: '', name: pr.name + ' (salinan)', active: false }));
+      if (b.dataset.del) {
+        if (!allowDel(`Hapus promo "${pr.name}"? Transaksi yang sudah memakai promo ini tidak berubah.`)) return;
+        state.promos = state.promos.filter((x) => x !== pr); save(); render(); toast('Promo dihapus');
+      }
+    };
+  }
+
+  function promoForm(pr) {
+    const isNew = !pr || !pr.id;
+    pr = Object.assign({ name: '', type: 'pct', value: 10, mode: 'pct', buy: 2, free: 1, minTotal: 100000, maxDisc: 0, scope: 'all', cats: [], pids: [], start: today(), end: '', days: [], timeFrom: '', timeTo: '', code: '', active: true }, pr || {});
+    const cats = [...new Set(state.products.map((p) => p.category).filter(Boolean))].sort();
+    const prods = state.products.slice().sort((a, b) => a.name.localeCompare(b.name));
+    openModal(isNew ? 'Promo Baru' : 'Ubah Promo', `
+      <form id="f">
+        <div class="form-grid">
+          <div class="full"><label>Nama promo (tampil di struk)</label><input name="name" value="${esc(pr.name)}" placeholder="mis. Jumat Hemat Minuman" required maxlength="40"></div>
+          <div><label>Jenis promo</label><select name="type">${Object.entries(PROMO_TYPES).map(([k, v]) => `<option value="${k}" ${k === pr.type ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+          <div class="t-pct"><label>Diskon (%)</label><input name="pctValue" type="number" min="0.01" max="100" step="any" value="${pr.type === 'pct' ? pr.value : 10}"></div>
+          <div class="t-rp"><label>Potongan per satuan dasar (Rp)</label><input name="rpValue" type="number" min="1" step="any" value="${pr.type === 'rp' ? pr.value : 500}"></div>
+          <div class="t-bxgy"><label>Beli (jumlah dibayar)</label><input name="buy" type="number" min="1" step="1" value="${pr.buy}"></div>
+          <div class="t-bxgy"><label>Gratis</label><input name="free" type="number" min="1" step="1" value="${pr.free}"></div>
+          <div class="t-min"><label>Minimal belanja (Rp)</label><input name="minTotal" type="number" min="1" step="any" value="${pr.minTotal}"></div>
+          <div class="t-min"><label>Bentuk diskon</label><select name="mode"><option value="pct" ${pr.mode === 'pct' ? 'selected' : ''}>Persen (%)</option><option value="rp" ${pr.mode === 'rp' ? 'selected' : ''}>Potongan (Rp)</option></select></div>
+          <div class="t-min"><label class="m-lbl">Diskon</label><input name="minValue" type="number" min="0.01" step="any" value="${pr.type === 'min' ? pr.value : 5}"></div>
+          <div class="t-min m-pct"><label>Maksimal potongan (Rp, 0 = tanpa batas)</label><input name="maxDisc" type="number" min="0" step="any" value="${pr.maxDisc || 0}"></div>
+          <div class="full t-scope"><label>Berlaku untuk</label>
+            <div class="chips" id="scopeChips">${[['all', 'Semua barang'], ['cat', 'Kategori'], ['items', 'Barang tertentu']].map(([k, v]) => `<label class="chip ${pr.scope === k ? 'active' : ''}"><input type="radio" name="scope" value="${k}" ${pr.scope === k ? 'checked' : ''} hidden>${v}</label>`).join('')}</div>
+            <div class="s-cat pick-list">${cats.length ? cats.map((c) => `<label><input type="checkbox" name="cats" value="${esc(c)}" ${pr.cats.includes(c) ? 'checked' : ''}> ${esc(c)}</label>`).join('') : '<span class="muted">Belum ada kategori barang.</span>'}</div>
+            <div class="s-items"><input id="pq" placeholder="Cari barang…" style="margin:6px 0"><div class="pick-list tall">${prods.map((p) => `<label data-n="${esc((p.name + ' ' + p.sku).toLowerCase())}"><input type="checkbox" name="pids" value="${p.id}" ${pr.pids.includes(p.id) ? 'checked' : ''}> ${esc(p.name)} <span class="muted">${rupiah(p.sellPrice)}</span></label>`).join('')}</div></div>
+          </div>
+          <div><label>Mulai</label><input name="start" type="date" value="${pr.start}"></div>
+          <div><label>Selesai <span class="muted">(kosong = seterusnya)</span></label><input name="end" type="date" value="${pr.end}"></div>
+          <div class="full"><label>Hari <span class="muted">(tidak dicentang = setiap hari)</span></label><div class="chips">${DAY_NAMES.map((d, k) => `<label class="day-chip"><input type="checkbox" name="days" value="${k}" ${pr.days.includes(k) ? 'checked' : ''}> ${d}</label>`).join('')}</div></div>
+          <div><label>Jam mulai <span class="muted">(opsional)</span></label><input name="timeFrom" type="time" value="${pr.timeFrom}"></div>
+          <div><label>Jam selesai</label><input name="timeTo" type="time" value="${pr.timeTo}"></div>
+          <div><label>Kode voucher <span class="muted">(opsional)</span></label><input name="code" value="${esc(pr.code)}" placeholder="mis. HEMAT5" style="text-transform:uppercase" maxlength="20"></div>
+          <div style="display:flex;align-items:flex-end"><label style="display:flex;gap:8px;align-items:center;margin:0"><input type="checkbox" name="active" ${pr.active ? 'checked' : ''} style="width:auto"> Aktif</label></div>
+          <div class="full" id="promoWarn"></div>
+        </div>
+        <div class="form-actions"><button type="button" class="btn" data-close>Batal</button><button class="btn btn-primary">Simpan Promo</button></div>
+      </form>`, (root) => {
+      const f = $('#f', root);
+      const read = () => {
+        const fd = new FormData(f);
+        const type = fd.get('type');
+        const o = { name: (fd.get('name') || '').trim(), type, scope: type === 'min' ? 'all' : fd.get('scope'),
+          cats: fd.getAll('cats'), pids: fd.getAll('pids'), start: fd.get('start'), end: fd.get('end'),
+          days: fd.getAll('days').map(Number), timeFrom: fd.get('timeFrom'), timeTo: fd.get('timeTo'),
+          code: (fd.get('code') || '').trim().toUpperCase(), active: fd.get('active') === 'on' };
+        if (type === 'pct') o.value = num(fd.get('pctValue'));
+        if (type === 'rp') o.value = num(fd.get('rpValue'));
+        if (type === 'bxgy') { o.buy = Math.round(num(fd.get('buy'))); o.free = Math.round(num(fd.get('free'))); }
+        if (type === 'min') { o.minTotal = num(fd.get('minTotal')); o.mode = fd.get('mode'); o.value = num(fd.get('minValue')); o.maxDisc = o.mode === 'pct' ? num(fd.get('maxDisc')) : 0; }
+        if (o.scope !== 'cat') o.cats = [];
+        if (o.scope !== 'items') o.pids = [];
+        return o;
+      };
+      const sync = () => {
+        const o = read();
+        ['pct', 'rp', 'bxgy', 'min'].forEach((t) => $$('.t-' + t, root).forEach((x) => (x.hidden = o.type !== t)));
+        $('.t-scope', root).hidden = o.type === 'min';
+        $('.s-cat', root).hidden = o.scope !== 'cat';
+        $('.s-items', root).hidden = o.scope !== 'items';
+        $$('#scopeChips .chip', root).forEach((c) => c.classList.toggle('active', $('input', c).checked));
+        $$('.day-chip', root).forEach((c) => c.classList.toggle('active', $('input', c).checked));
+        $('.m-pct', root).hidden = o.type !== 'min' || o.mode !== 'pct';
+        $('.m-lbl', root).textContent = o.mode === 'pct' ? 'Diskon (%)' : 'Potongan (Rp)';
+        // peringatan: harga promo di bawah modal
+        let warn = '';
+        if (o.type !== 'min') {
+          const hit = state.products.filter((p) => promoHits(o, p));
+          const under = hit.filter((p) => {
+            const net = o.type === 'pct' ? p.sellPrice * (1 - Math.min(100, o.value || 0) / 100) : o.type === 'rp' ? p.sellPrice - (o.value || 0) : p.sellPrice * (o.buy || 1) / ((o.buy || 1) + (o.free || 0));
+            return net < p.buyPrice;
+          });
+          warn = `<div class="muted" style="font-size:13px">Berlaku untuk ${fmtNum(hit.length)} barang.</div>`
+            + (under.length ? `<div class="credit-box bad">⚠️ ${fmtNum(under.length)} barang akan terjual di bawah harga modal: ${under.slice(0, 5).map((p) => esc(p.name)).join(', ')}${under.length > 5 ? ', …' : ''}</div>` : '');
+        }
+        $('#promoWarn', root).innerHTML = warn;
+      };
+      f.addEventListener('change', sync);
+      f.addEventListener('input', (e) => { if (e.target.id === 'pq') { const q = e.target.value.trim().toLowerCase(); $$('.s-items label', root).forEach((l) => (l.hidden = q && !l.dataset.n.includes(q))); } else sync(); });
+      sync();
+      f.onsubmit = (e) => {
+        e.preventDefault();
+        const o = read();
+        if (!o.name) return toast('Isi nama promo.', 'error');
+        if ((o.type === 'pct' || (o.type === 'min' && o.mode === 'pct')) && !(o.value > 0 && o.value <= 100)) return toast('Diskon persen harus antara 0 dan 100.', 'error');
+        if ((o.type === 'rp' || (o.type === 'min' && o.mode === 'rp')) && !(o.value > 0)) return toast('Isi besar potongan.', 'error');
+        if (o.type === 'bxgy' && !(o.buy >= 1 && o.free >= 1)) return toast('Isi jumlah beli dan gratis (minimal 1).', 'error');
+        if (o.type === 'min' && !(o.minTotal > 0)) return toast('Isi minimal belanja.', 'error');
+        if (o.type === 'min' && o.mode === 'rp' && o.value >= o.minTotal) return toast('Potongan harus lebih kecil dari minimal belanja.', 'error');
+        if (o.scope === 'cat' && !o.cats.length) return toast('Pilih minimal satu kategori.', 'error');
+        if (o.scope === 'items' && !o.pids.length) return toast('Pilih minimal satu barang.', 'error');
+        if (o.start && o.end && o.end < o.start) return toast('Tanggal selesai harus setelah tanggal mulai.', 'error');
+        if (!!o.timeFrom !== !!o.timeTo) return toast('Isi jam mulai dan jam selesai, atau kosongkan keduanya.', 'error');
+        if (o.timeFrom && o.timeFrom === o.timeTo) return toast('Jam mulai dan selesai tidak boleh sama.', 'error');
+        if (o.code && state.promos.some((x) => x.id !== pr.id && x.code === o.code)) return toast(`Kode "${o.code}" sudah dipakai promo lain.`, 'error');
+        if (isNew) state.promos.push(Object.assign({ id: uid() }, o));
+        else Object.assign(state.promos.find((x) => x.id === pr.id), o);
+        logAct((isNew ? 'Membuat' : 'Mengubah') + ' promo ' + o.name + ' (' + promoRule(o) + ')');
+        save(); closeModal(); render(); toast('Promo disimpan');
+      };
+    }, true);
+  }
+
+  // =========================================================
   // KASIR (POS) & STRUK THERMAL
   // =========================================================
   const CART_KEY = STORAGE_KEY + '-pos-cart';
   let pos = loadCart();
   function loadCart() {
-    try { return Object.assign({ items: [], discount: '', party: '', method: 'Tunai', received: '' }, JSON.parse(localStorage.getItem(CART_KEY) || '{}')); }
-    catch (e) { return { items: [], discount: '', party: '', method: 'Tunai', received: '' }; }
+    try { return Object.assign({ items: [], discount: '', code: '', party: '', method: 'Tunai', received: '' }, JSON.parse(localStorage.getItem(CART_KEY) || '{}')); }
+    catch (e) { return { items: [], discount: '', code: '', party: '', method: 'Tunai', received: '' }; }
   }
   /** Harga keranjang selalu mengikuti harga eceran/grosir sesuai jumlah. */
   function repriceCart() {
@@ -3141,6 +3404,7 @@
       i.price = unitPrice(p, u, i.qty);
       i.listPrice = u.factor > 1 ? i.price : p.sellPrice;
     });
+    pos.promo = applyPromos(pos.items, pos.code);
   }
   /** Jumlah satuan dasar barang ini di keranjang (semua satuan), kecuali baris `skip`. */
   const cartBase = (pid, skip) => pos.items.filter((i) => i.productId === pid && i !== skip).reduce((a, i) => a + bq(i), 0);
@@ -3154,7 +3418,7 @@
     .reduce((a, h) => a + h.cart.items.filter((i) => i.productId === pid).reduce((b, i) => b + bq(i), 0), 0);
   /** Stok yang masih bisa dijual di lokasi kasir = stok lokasi − yang dipesan transaksi ditahan. */
   const available = (p) => Math.max(0, stockAt(p, posWh()) - heldQty(p.id));
-  const heldTotal = (h) => h.cart.items.reduce((a, i) => a + i.qty * i.price, 0);
+  const heldTotal = (h) => h.cart.items.reduce((a, i) => a + i.qty * i.price - (i.promoDisc || 0), 0);
 
   function holdCart(label) {
     if (!pos.items.length) return false;
@@ -3175,7 +3439,7 @@
     if (heldWh(h) !== posWh() && warehouse(heldWh(h)) && !warehouse(heldWh(h)).deleted) {
       state.settings.posWarehouse = heldWh(h); save(); movedWh = whName(heldWh(h));
     }
-    pos = Object.assign({ items: [], discount: '', party: '', method: 'Tunai', received: '' }, h.cart, { received: '' });
+    pos = Object.assign({ items: [], discount: '', code: '', party: '', method: 'Tunai', received: '' }, h.cart, { received: '' });
     // sesuaikan dengan stok terkini (barang bisa terhapus atau stok berubah sejak ditahan)
     const notes = [];
     pos.items = pos.items.filter((i) => {
@@ -3234,17 +3498,21 @@
     }, true);
   }
 
-  const resetCart = () => { pos = { items: [], discount: '', party: '', method: pos.method === 'Tunai' ? 'Tunai' : pos.method, received: '' }; saveCart(); };
+  const resetCart = () => { pos = { items: [], discount: '', code: '', party: '', method: pos.method === 'Tunai' ? 'Tunai' : pos.method, received: '' }; saveCart(); };
 
   function cartTotals() {
+    repriceCart(); // promo berjadwal (jam/hari) selalu dihitung ulang
+    const pr = pos.promo;
     const subtotal = pos.items.reduce((a, i) => a + i.qty * i.price, 0);
+    const afterPromo = subtotal - pr.total;
     const d = String(pos.discount || '').trim();
-    let discount = d.endsWith('%') ? subtotal * Math.min(100, num(d)) / 100 : num(d);
-    discount = Math.round(Math.max(0, Math.min(discount, subtotal)));
+    let manual = d.endsWith('%') ? afterPromo * Math.min(100, num(d)) / 100 : num(d);
+    manual = Math.round(Math.max(0, Math.min(manual, afterPromo)));
+    const discount = pr.total + manual;
     const total = subtotal - discount;
     const received = pos.method === 'Tunai' ? num(pos.received) : total;
     const saved = round2(pos.items.reduce((a, i) => a + Math.max(0, (i.listPrice || i.price) - i.price) * i.qty, 0));
-    return { subtotal, discount, total, received, change: Math.max(0, received - total), count: pos.items.reduce((a, i) => a + i.qty, 0), saved };
+    return { subtotal, discount, manual, promo: pr, total, received, change: Math.max(0, received - total), count: pos.items.reduce((a, i) => a + i.qty, 0), saved };
   }
 
   const stockMsg = (p) => `Stok "${p.name}" tinggal ${fmtNum(available(p))} ${p.unit}` + (heldQty(p.id) ? ` (${fmtNum(heldQty(p.id))} dipesan transaksi ditahan).` : '.');
@@ -3325,6 +3593,7 @@
         return `<button class="pos-item ${left <= 0 ? 'out' : ''}" data-id="${p.id}" ${left <= 0 ? 'disabled' : ''}>
           ${inCart ? `<span class="pos-badge">${fmtNum(inCart)}</span>` : ''}
           <span class="pos-item-name">${esc(p.name)}</span>
+          ${promoBadge(p) ? `<span class="pos-item-promo" title="Promo berlaku sekarang">🏷 ${esc(promoBadge(p))}</span>` : ''}
           <span class="pos-item-price">${rupiah(p.sellPrice)}</span>${tiersOf(p).length ? `<span class="pos-item-tier" title="${esc(tierText(p))}">grosir ≥${fmtNum(tiersOf(p)[0].min)}: ${rupiah(tiersOf(p)[0].price)}</span>` : ''}
           <span class="pos-item-stock ${stockAt(p, posWh()) <= p.minStock ? 'text-red' : ''}">${left <= 0 ? (stockAt(p, posWh()) - inCart > 0 ? 'Dipesan (ditahan)' : 'Habis') : 'Stok ' + fmtNum(left) + ' ' + esc(p.unit)}</span>${unitsOf(p).length ? `<span class="pos-units">${unitsOf(p).map((u) => `<span class="unit-chip" data-unit="${esc(u.name)}" title="Tambah 1 ${esc(u.name)} (${fmtNum(u.factor)} ${esc(p.unit)})">+${esc(u.name)}</span>`).join('')}</span>` : ''}
         </button>`;
@@ -3345,10 +3614,10 @@
       $('#posCart').innerHTML = pos.items.length ? pos.items.map((i, idx) => {
         const p = product(i.productId);
         return `<div class="cart-line" data-idx="${idx}">
-          <div class="cart-name"><strong>${esc(p ? p.name : '(dihapus)')}</strong><span class="muted">${rupiah(i.price)} / ${p && unitsOf(p).length ? `<select class="unit-sel" title="Satuan">${unitOptions(p, i.unit || p.unit)}</select>` : esc(p ? p.unit : '')}</span>${i.listPrice > i.price ? `<span class="tier-ok">✓ grosir · normal <s>${rupiah(i.listPrice)}</s></span>` : ''}
-            ${p && fac(i) === 1 && nextTier(p, i.qty) ? `<span class="tier-tip">+${fmtNum(round2(nextTier(p, i.qty).min - i.qty))} lagi → ${rupiah(nextTier(p, i.qty).price)}/${esc(p.unit)}</span>` : ''}</div>
+          <div class="cart-name"><strong>${esc(p ? p.name : '(dihapus)')}</strong><span class="muted">${rupiah(i.price)} / ${p && unitsOf(p).length ? `<select class="unit-sel" title="Satuan">${unitOptions(p, i.unit || p.unit)}</select>` : esc(p ? p.unit : '')}</span>${i.listPrice > i.price ? `<span class="tier-ok">✓ grosir · normal <s>${rupiah(i.listPrice)}</s></span>` : ''}${i.promoDisc ? `<span class="promo-ok">🏷 ${esc(i.promo)} −${rupiah(i.promoDisc)}</span>` : ''}
+            ${p && fac(i) === 1 && !i.promoDisc && nextTier(p, i.qty) ? `<span class="tier-tip">+${fmtNum(round2(nextTier(p, i.qty).min - i.qty))} lagi → ${rupiah(nextTier(p, i.qty).price)}/${esc(p.unit)}</span>` : ''}</div>
           <div class="cart-qty"><button class="qbtn" data-dec>−</button><input class="qinput" type="number" min="0" step="any" value="${i.qty}"><button class="qbtn" data-inc>+</button></div>
-          <div class="cart-sub">${rupiah(i.qty * i.price)}</div>
+          <div class="cart-sub">${i.promoDisc ? `<s class="muted" style="font-size:11px">${rupiah(i.qty * i.price)}</s><br>${rupiah(i.qty * i.price - i.promoDisc)}` : rupiah(i.qty * i.price)}</div>
           <button class="icon-btn" data-rm title="Hapus">✕</button>
         </div>`;
       }).join('') : '<div class="empty">🛒 Keranjang kosong<br><span style="font-size:12px">Klik barang atau scan barcode untuk menambahkan.</span></div>';
@@ -3359,8 +3628,11 @@
       $('#posBottom').innerHTML = `
         <div class="pos-row"><span>Subtotal (${fmtNum(tt.count)} item)</span><span>${rupiah(tt.subtotal)}</span></div>
         ${tt.saved ? `<div class="pos-row text-green" style="font-size:12px"><span>Hemat harga grosir</span><span>${rupiah(tt.saved)}</span></div>` : ''}
-        <div class="pos-row"><label for="posDisc" style="margin:0">Diskon <span class="muted">(Rp atau %)</span></label><input id="posDisc" value="${esc(pos.discount)}" placeholder="0" style="width:110px;text-align:right"></div>
-        ${tt.discount ? `<div class="pos-row muted"><span></span><span>− ${rupiah(tt.discount)}</span></div>` : ''}
+        ${tt.promo.list.map((x) => `<div class="pos-row promo-row"><span>🏷 ${esc(x.name)}</span><span>− ${rupiah(x.amount)}</span></div>`).join('')}
+        ${tt.promo.next && pos.items.length ? `<div class="promo-next">Belanja <strong>${rupiah(tt.promo.next.gap)}</strong> lagi → ${esc(tt.promo.next.rule)}</div>` : ''}
+        <div class="pos-row"><label for="posDisc" style="margin:0">Diskon <span class="muted">(Rp atau %)</span></label><span style="display:flex;gap:6px">${state.promos.some((x) => x.code && x.active) ? `<input id="posCode" value="${esc(pos.code)}" placeholder="Kode promo" style="width:110px;text-transform:uppercase" title="Kode voucher promo">` : ''}<input id="posDisc" value="${esc(pos.discount)}" placeholder="0" style="width:90px;text-align:right"></span></div>
+        ${pos.code && !state.promos.some((x) => x.code && x.code === pos.code.trim().toUpperCase() && promoLive(x)) ? '<div class="pos-row text-red" style="font-size:12px"><span>Kode promo tidak berlaku</span><span></span></div>' : ''}
+        ${tt.manual ? `<div class="pos-row muted"><span></span><span>− ${rupiah(tt.manual)}</span></div>` : ''}
         <div class="pos-row pos-total"><span>TOTAL</span><span>${rupiah(tt.total)}</span></div>
         <div class="pos-methods">${['Tunai', 'QRIS', 'Transfer', 'Kartu'].map((m) => `<button class="chip ${pos.method === m ? 'active' : ''}" data-method="${m}">${m}</button>`).join('')}</div>
         ${pos.method === 'Tunai' ? `
@@ -3383,6 +3655,7 @@
 
     function bindBottom() {
       $('#posDisc').oninput = (e) => { pos.discount = e.target.value; saveCart(); refresh('posDisc'); };
+      if ($('#posCode')) $('#posCode').oninput = (e) => { pos.code = e.target.value; saveCart(); refresh('posCode'); };
       $('#posParty').oninput = (e) => { pos.party = e.target.value; saveCart(); };
       if ($('#posCash')) $('#posCash').oninput = (e) => { pos.received = e.target.value; saveCart(); refresh('posCash'); };
       $$('[data-method]', el).forEach((b) => (b.onclick = () => { pos.method = b.dataset.method; saveCart(); refresh(); }));
@@ -3401,7 +3674,7 @@
       if (problem) return toast(problem, 'error');
       const inv = commitInvoice('sale', {
         date: today(), party: pos.party.trim(), items, discount: tt.discount, method: pos.method, credit: false, warehouseId: posWh(),
-        extra: { pos: true, cash: { received: tt.received, change: tt.change } },
+        extra: Object.assign({ pos: true, cash: { received: tt.received, change: tt.change } }, tt.promo.list.length ? { promos: tt.promo.list, promoDisc: tt.promo.total } : {}),
       });
       save();
       resetCart();
@@ -3483,6 +3756,9 @@
   }
 
   /** HTML struk thermal. */
+  /** Promo tingkat transaksi (belanja minimal) & diskon manual pada faktur. */
+  const trxPromos = (inv) => (inv.promos || []).filter((x) => !inv.items.some((i) => i.promoId === x.id));
+  const manualDisc = (inv) => round2((inv.discount || 0) - (inv.promoDisc || 0));
   const savedOf = (inv) => round2(inv.items.reduce((a, i) => a + (i.listPrice > i.price ? (i.listPrice - i.price) * i.qty : 0), 0));
   function receiptHTML(inv, copy) {
     const s = state.settings;
@@ -3502,12 +3778,14 @@
       ${inv.party ? row('Pelanggan', esc(inv.party)) : ''}
       ${copy ? '<div class="r-center">*** SALINAN ***</div>' : ''}
       <div class="r-line"></div>
-      ${inv.items.map((i) => `<div class="r-item">${esc(i.name)}</div>${row(`&nbsp;&nbsp;${fmtNum(i.qty)}${fac(i) > 1 ? ' ' + esc(i.unit) : ''} x ${n(i.price)}${i.listPrice > i.price ? ' (grosir)' : ''}`, n(i.qty * i.price))}`).join('')}
+      ${inv.items.map((i) => `<div class="r-item">${esc(i.name)}</div>${row(`&nbsp;&nbsp;${fmtNum(i.qty)}${fac(i) > 1 ? ' ' + esc(i.unit) : ''} x ${n(i.price)}${i.listPrice > i.price ? ' (grosir)' : ''}`, n(i.qty * i.price))}${i.promoDisc ? row(`&nbsp;&nbsp;* ${esc(i.promo)}`, '-' + n(i.promoDisc)) : ''}`).join('')}
       <div class="r-line"></div>
       ${row('Subtotal', n(inv.subtotal))}
       ${savedOf(inv) ? row('Hemat grosir', n(savedOf(inv))) : ''}
-      ${inv.discount ? row('Diskon', '-' + n(inv.discount)) : ''}
+      ${trxPromos(inv).map((x) => row(esc(x.name), '-' + n(x.amount))).join('')}
+      ${manualDisc(inv) ? row('Diskon', '-' + n(manualDisc(inv))) : ''}
       ${row('TOTAL', n(inv.total), 'r-total')}
+      ${inv.promoDisc ? `<div class="r-center">Anda hemat promo ${n(inv.promoDisc)}</div>` : ''}
       ${inv.method === 'Tempo' ? row('Dibayar', n(paidOf(inv))) + row('Sisa (tempo)', n(remainingOf(inv))) + (inv.dueDate ? row('Jatuh tempo', fmtDate(inv.dueDate)) : '')
         : row(esc(inv.method || 'Tunai'), n(cash.received || inv.total)) + (cash.change ? row('Kembali', n(cash.change)) : '')}
       <div class="r-line"></div>
@@ -3521,8 +3799,8 @@
     const n = (v) => rupiah(v);
     const cash = inv.cash || {};
     return [`*${state.settings.name}*`, `${inv.no} · ${fmtDate(inv.date)}${inv.time ? ' ' + inv.time : ''}`, '',
-      ...inv.items.map((i) => `${i.name}\n  ${fmtNum(i.qty)}${fac(i) > 1 ? ' ' + i.unit : ''} x ${n(i.price)}${i.listPrice > i.price ? ' (grosir)' : ''} = ${n(i.qty * i.price)}`), '',
-      `Subtotal: ${n(inv.subtotal)}`, savedOf(inv) ? `Hemat grosir: ${n(savedOf(inv))}` : '', inv.discount ? `Diskon: -${n(inv.discount)}` : '', `*TOTAL: ${n(inv.total)}*`,
+      ...inv.items.map((i) => `${i.name}\n  ${fmtNum(i.qty)}${fac(i) > 1 ? ' ' + i.unit : ''} x ${n(i.price)}${i.listPrice > i.price ? ' (grosir)' : ''} = ${n(i.qty * i.price)}${i.promoDisc ? `\n  🏷 ${i.promo}: -${n(i.promoDisc)}` : ''}`), '',
+      `Subtotal: ${n(inv.subtotal)}`, savedOf(inv) ? `Hemat grosir: ${n(savedOf(inv))}` : '', ...trxPromos(inv).map((x) => `${x.name}: -${n(x.amount)}`), manualDisc(inv) ? `Diskon: -${n(manualDisc(inv))}` : '', `*TOTAL: ${n(inv.total)}*`, inv.promoDisc ? `Hemat promo: ${n(inv.promoDisc)}` : '',
       `${inv.method}: ${n(cash.received || inv.total)}`, cash.change ? `Kembali: ${n(cash.change)}` : '', '',
       ...(state.settings.receiptFooter || '').split('\n')].filter((l, i, a) => l !== '' || a[i - 1] !== '').join('\n').trim();
   }
@@ -3589,7 +3867,7 @@
       ${by ? `<div class="r-center">Kasir: ${esc(by)}</div>` : ''}
       <div class="r-line"></div>
       ${row('Jumlah transaksi', t.count)}
-      ${row('Total diskon', n(t.discount))}
+      ${row('Total diskon & promo', n(t.discount))}
       ${row('OMZET', n(t.omzet), 'r-total')}
       ${can('profit') ? row('Laba kotor', n(t.profit)) : ''}
       <div class="r-line"></div>
@@ -4221,9 +4499,7 @@
     const inRange = (d) => (!from || d >= from) && (!to || d <= to);
     const out = [];
     state.sales.filter((s) => inRange(s.date)).forEach((s) => {
-      const sub = s.items.reduce((a, i) => a + i.qty * i.price, 0);
-      const f = sub > 0 ? s.total / sub : 0;
-      s.items.forEach((i) => out.push({ pid: i.productId, name: i.name, qty: bq(i), revenue: i.qty * i.price * f, cogs: i.qty * i.cost, party: s.party || '', by: s.by || '', invId: s.id, date: s.date }));
+      s.items.forEach((i) => out.push({ pid: i.productId, name: i.name, qty: bq(i), revenue: i.qty * netUnitPrice(s, i), cogs: i.qty * i.cost, party: s.party || '', by: s.by || '', invId: s.id, date: s.date }));
     });
     state.returns.filter((r) => r.kind === 'sale' && inRange(r.date)).forEach((r) => {
       const sum = r.items.reduce((a, i) => a + i.qty * i.price, 0);
@@ -4706,6 +4982,13 @@
     state.products[2].tiers = [{ min: 10, price: 16000 }];
     state.products[5].tiers = [{ min: 10, price: 3300 }, { min: 40, price: 3100 }];
     state.products[6].tiers = [{ min: 12, price: 4500 }];
+    // contoh promo
+    const pr = (o) => Object.assign({ id: uid(), scope: 'all', cats: [], pids: [], start: '', end: '', days: [], timeFrom: '', timeTo: '', code: '', active: true }, o);
+    state.promos = [
+      pr({ name: 'Diskon Minuman 5%', type: 'pct', value: 5, scope: 'cat', cats: ['Minuman'] }),
+      pr({ name: 'Belanja 150rb Hemat', type: 'min', minTotal: 150000, mode: 'rp', value: 5000 }),
+      pr({ name: 'Voucher Member', type: 'min', minTotal: 50000, mode: 'pct', value: 10, maxDisc: 10000, code: 'MEMBER10' }),
+    ];
 
     const d = new Date();
     const dateAt = (monthsAgo, day) => {

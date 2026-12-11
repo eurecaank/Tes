@@ -383,3 +383,17 @@ label.inline { display: inline-flex; align-items: center; gap: 6px; margin: 0; f
 .share-bar span { display: block; height: 100%; background: var(--primary); border-radius: 99px; }
 .share small { width: 44px; text-align: right; color: var(--muted); }
 .ana-table tfoot td { border-top: 2px solid var(--border); }
+
+/* Promo */
+.pos-item-promo { font-size: 11px; color: #b45309; background: #fef3c7; border-radius: 6px; padding: 1px 6px; margin: 2px 0; align-self: flex-start; }
+.promo-ok { display: block; font-size: 11px; color: #b45309; }
+.promo-row { color: #b45309; font-size: 13px; }
+.promo-next { font-size: 12px; background: #fef3c7; color: #92400e; border-radius: 8px; padding: 5px 8px; margin: 4px 0; }
+.promo-code { display: inline-block; font-size: 11px; font-family: monospace; background: #eef2ff; color: var(--primary-dark); border-radius: 4px; padding: 1px 6px; margin-top: 2px; }
+.pick-list { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; }
+.pick-list.tall { flex-direction: column; flex-wrap: nowrap; max-height: 190px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; }
+.pick-list label, .day-chip { display: flex; align-items: center; gap: 6px; margin: 0; font-weight: 400; cursor: pointer; }
+.pick-list input, .day-chip input { width: auto; }
+.day-chip { border: 1px solid var(--border); border-radius: 999px; padding: 4px 10px; font-size: 13px; }
+.day-chip.active { background: #eef2ff; border-color: var(--primary); }
+label.chip { margin: 0; font-weight: 400; }

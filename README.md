@@ -9,6 +9,7 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 |---|---|
 | **Dashboard** | Saldo kas, penjualan & laba bulan ini, nilai persediaan, grafik arus kas 6 bulan, peringatan stok menipis |
 | **Data Barang** | Tambah/edit/hapus barang (SKU, kategori, satuan, harga beli/jual, margin, stok minimum), filter, export CSV, **impor massal dari Excel/Google Sheets/CSV** dengan pratinjau |
+| **Promo Otomatis** | Diskon % atau potongan Rp per barang/kategori, beli X gratis Y, dan diskon belanja minimal; bisa dijadwalkan per tanggal, hari, dan jam, atau memakai kode voucher. Diterapkan otomatis di kasir dan tercatat di struk serta laporan |
 | **Rencana Belanja** | Usulan pembelian ulang otomatis dari stok minimum dan rata-rata penjualan (dikurangi retur); dikelompokkan per pemasok, lalu langsung jadi faktur pembelian, pesanan WhatsApp, atau daftar pesanan cetak |
 | **Satuan Bertingkat** | Satu barang bisa dijual/dibeli per pcs, pak, dus, dll. dengan harga & barcode sendiri; stok tetap dalam satuan dasar dan dikonversi otomatis (kasir, faktur, retur, opname); stok ditampilkan juga dalam satuan besar (mis. 16 dus 18 pcs) |
 | **Harga Grosir** | Harga bertingkat per barang (mis. ≥10 pcs Rp 3.300, ≥40 pcs Rp 3.100). Harga otomatis menyesuaikan jumlah di kasir & form penjualan, saran "+X lagi dapat harga grosir", tanda grosir & total hemat di keranjang, struk, dan struk WhatsApp |
@@ -76,6 +77,36 @@ Tanpa pengguna, aplikasi terbuka seperti biasa. Untuk mengaktifkan login:
    - SKU kosong untuk barang baru dibuat otomatis.
 6. **Stok** hanya dipakai sebagai stok awal barang baru, dan masuk ke gudang yang dipilih atau ke kolom stok per gudang. Untuk barang yang sudah ada, ubah stok lewat **Stok Opname** supaya selisihnya tercatat.
 7. File hasil **Export CSV** bisa diedit lalu diimpor kembali. Cara ini praktis untuk mengubah banyak harga sekaligus.
+
+## Promo Otomatis (Kasir)
+
+Buka **Transaksi → 🏷️ Promo → + Promo**.
+
+**Jenis promo:**
+- **Diskon % barang:** mis. 10% untuk kategori *Minuman*.
+- **Potongan harga barang:** Rp per satuan dasar. Untuk dus, potongannya dikali isi dus.
+- **Beli X gratis Y:** barang yang sama, dibeli dalam satuan dasar. Mis. beli 2 gratis 1: dari 3 pcs, 1 pcs gratis.
+- **Diskon belanja minimal:** mis. belanja ≥ Rp 100.000 diskon 10% dengan potongan maksimal Rp 10.000.
+
+**Pengaturan lain:**
+- **Berlaku untuk:** semua barang, kategori tertentu, atau barang tertentu.
+- **Jadwal:** tanggal mulai dan selesai, hari tertentu (mis. Jumat saja), dan jam (*happy hour*, boleh lewat tengah malam).
+- **Kode voucher (opsional):** promo baru berlaku setelah kasir memasukkan kodenya di kolom *Kode promo*.
+- **Peringatan modal:** form memberi tahu kalau ada barang yang akan terjual di bawah harga modal.
+
+**Cara hitungnya di kasir:**
+- Tiap baris mendapat **satu** promo barang yang paling menguntungkan pembeli.
+- Promo barang tidak digabung dengan harga grosir; yang lebih murah yang dipakai.
+- Promo belanja minimal dihitung setelah promo barang. Diskon manual dihitung paling akhir.
+- Kasir menampilkan saran seperti *"Belanja Rp 16.000 lagi → diskon …"*.
+- Barang yang sedang promo diberi label 🏷 di daftar barang.
+
+**Pencatatan:**
+- Struk, faktur, dan pesan WA mencantumkan nama dan nilai tiap promo, serta "Anda hemat promo".
+- Halaman Promo menampilkan berapa kali tiap promo dipakai dan total potongannya bulan ini.
+- Retur memakai harga setelah promo, jadi uang yang dikembalikan sesuai yang dibayar.
+- Analisis laba menghitung potongan promo di barang yang bersangkutan.
+- Promo hanya berlaku di **Kasir (POS)**. Form Penjualan biasa tetap memakai diskon manual.
 
 ## Analisis Penjualan & Laba
 
