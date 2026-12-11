@@ -52,6 +52,7 @@
       receiptFooter: 'Terima kasih atas kunjungan Anda\nBarang yang sudah dibeli tidak dapat ditukar',
       receiptLogo: true,
       autoPrintReceipt: false,
+      points: { on: true, per: 10000, value: 100, minRedeem: 10, maxPct: 50 }, // program poin member
       autoLockMin: 0, // kunci otomatis setelah tidak aktif (menit), 0 = mati
       posWarehouse: '', // gudang/lokasi yang dipakai kasir (kosong = gudang default)
       payInfo: '',
@@ -75,6 +76,8 @@
     logs: [], // log aktivitas
     promos: [], // promo otomatis kasir
     shifts: [], // shift kasir & hitung laci
+    members: [], // member pelanggan
+    pointLog: [], // mutasi poin member
     recovery: '', // hash kode pemulihan PIN pemilik
     counters: { sale: 0, purchase: 0, receivable: 0, payable: 0 },
   };
@@ -103,6 +106,8 @@
     s.logs = s.logs || [];
     s.promos = s.promos || [];
     s.shifts = s.shifts || [];
+    s.members = s.members || [];
+    s.pointLog = s.pointLog || [];
     const defWh = (s.warehouses.find((w) => w.isDefault && !w.deleted) || s.warehouses[0]).id;
     s.products.forEach((p) => {
       if (!p.stocks) p.stocks = { [defWh]: p.stock || 0 };
@@ -523,13 +528,13 @@
   const ROLES = {
     owner: { label: 'Pemilik', pages: '*', perms: ['delete', 'profit', 'allRecap', 'users', 'system'] },
     admin: { label: 'Admin', pages: '*', perms: ['delete', 'profit', 'allRecap'] },
-    kasir: { label: 'Kasir', pages: ['kasir', 'penjualan', 'retur', 'piutang'], perms: [] },
+    kasir: { label: 'Kasir', pages: ['kasir', 'member', 'penjualan', 'retur', 'piutang'], perms: [] },
     gudang: { label: 'Staf Gudang', pages: ['produk', 'gudang', 'transfer', 'opname', 'stok', 'belanja', 'pembelian', 'retur'], perms: [] },
   };
   const ROLE_DESC = {
     owner: 'Semua menu, kelola pengguna, backup & reset',
     admin: 'Semua menu & pengaturan, kecuali kelola pengguna dan backup/reset',
-    kasir: 'Kasir, penjualan, retur, terima pembayaran piutang. Tanpa laba & hapus data',
+    kasir: 'Kasir, daftar member, penjualan, retur, terima pembayaran piutang. Tanpa laba & hapus data',
     gudang: 'Barang, gudang, transfer, opname, mutasi, rencana belanja, pembelian, retur. Tanpa hapus data',
   };
   const activeUsers = () => state.users.filter((u) => u.active !== false);
@@ -852,6 +857,7 @@
     transfer: { title: 'Transfer Stok', render: renderTransfers },
     kasir: { title: 'Kasir (POS)', render: renderPOS },
     promo: { title: 'Promo & Diskon Otomatis', render: renderPromos },
+    member: { title: 'Member & Poin', render: renderMembers },
     penjualan: { title: 'Penjualan', render: renderSales },
     pembelian: { title: 'Pembelian', render: renderPurchases },
     retur: { title: 'Retur Penjualan & Pembelian', render: renderReturns },
@@ -2663,6 +2669,7 @@
           <div><span>Subtotal</span><span>${rupiah(inv.subtotal)}</span></div>
           ${(inv.promos || []).map((x) => `<div><span>🏷 Promo ${esc(x.name)}</span><span>− ${rupiah(x.amount)}</span></div>`).join('')}
           ${manualDisc(inv) ? `<div><span>Diskon</span><span>− ${rupiah(manualDisc(inv))}</span></div>` : ''}
+          ${inv.pointsDisc ? `<div><span>👑 Tukar ${fmtNum(inv.pointsUsed)} poin</span><span>− ${rupiah(inv.pointsDisc)}</span></div>` : ''}
           <div class="grand"><span>Total</span><span>${rupiah(inv.total)}</span></div>
           ${inv.returned ? `<div><span>Retur (${returnsOf(inv).map((r) => esc(r.no)).join(', ')})</span><span>− ${rupiah(inv.returned)}</span></div>` : ''}
           <div><span>Sudah dibayar${paidOf(inv) !== inv.payments.filter((p) => p.amount > 0).reduce((a, p) => a + p.amount, 0) ? ' (bersih)' : ''}</span><span>${rupiah(paidOf(inv))}</span></div>
@@ -2760,6 +2767,7 @@
     });
     state.movements = state.movements.filter((m) => m.ref !== inv.no);
     state.transactions = state.transactions.filter((t) => t.ref !== inv.id);
+    state.pointLog = state.pointLog.filter((l) => l.ref !== inv.id);
     if (isSale) state.sales = state.sales.filter((s) => s.id !== inv.id);
     else state.purchases = state.purchases.filter((s) => s.id !== inv.id);
     save(); render(); toast(inv.no + ' dihapus');
@@ -2828,6 +2836,7 @@
       const tx = addTransaction({ date: o.date, type: isSale ? 'expense' : 'income', category: isSale ? CAT_SALE_RET : CAT_PURCH_RET, amount: refund, method: o.method, note, ref: inv.id });
       inv.payments.push({ id: uid(), date: o.date, amount: -refund, method: o.method, note, txId: tx.id, returnId: r.id });
     }
+    if (isSale) reversePointsForReturn(inv, r);
     state.returns.push(r);
     return r;
   }
@@ -2841,6 +2850,7 @@
       }
     }
     if (!allowDel(`Batalkan ${r.no}? Stok${r.refund ? ', uang retur' : ''} dan sisa tagihan ${r.invoiceNo} dikembalikan seperti semula.`)) return;
+    state.pointLog = state.pointLog.filter((l) => l.retId !== r.id);
     r.items.forEach((i) => {
       const p = product(i.productId);
       if (!p) return;
@@ -3135,6 +3145,182 @@
   }
 
   // =========================================================
+  // MEMBER & POIN PELANGGAN
+  // =========================================================
+  // Saldo poin = jumlah catatan di state.pointLog (dapat +, tukar −, koreksi ±), jadi selalu bisa ditelusuri.
+  // Poin didapat dari total yang dibayar (setelah promo, diskon & tukar poin). Tukar poin = potongan faktur
+  // (mengurangi pendapatan seperti diskon), nilainya 1 poin = settings.pointValue rupiah.
+  const PT = () => state.settings.points;
+  const memberOf = (id) => state.members.find((m) => m.id === id);
+  const pointsOf = (id) => round2(state.pointLog.filter((l) => l.memberId === id).reduce((a, l) => a + l.points, 0));
+  const pointsEarnFor = (amount) => (PT().on && PT().per > 0 ? Math.floor(round2(amount) / PT().per) : 0);
+  function findMember(q) {
+    const s = String(q || '').trim().toLowerCase();
+    if (!s) return null;
+    const ph = normPhone(s);
+    return state.members.find((m) => m.active !== false && (m.code.toLowerCase() === s || (ph && m.phone === ph))) || null;
+  }
+  function memberStats(id) {
+    const sales = state.sales.filter((x) => x.memberId === id);
+    return { count: sales.length, total: round2(sales.reduce((a, x) => a + x.total - (x.returned || 0), 0)), last: sales.map((x) => x.date).sort().pop() || '' };
+  }
+  function nextMemberCode() {
+    state.counters.member = (state.counters.member || 0) + 1;
+    return 'M' + pad(state.counters.member, 5);
+  }
+  /** Catat poin sebuah penjualan kasir (dipanggil setelah faktur tersimpan). */
+  function bookInvoicePoints(inv) {
+    if (!inv.memberId) return;
+    if (inv.pointsUsed) state.pointLog.push({ id: uid(), memberId: inv.memberId, date: inv.date, points: -inv.pointsUsed, type: 'redeem', ref: inv.id, note: 'Tukar poin ' + inv.no, by: who() });
+    if (inv.pointsEarned) state.pointLog.push({ id: uid(), memberId: inv.memberId, date: inv.date, points: inv.pointsEarned, type: 'earn', ref: inv.id, note: 'Belanja ' + inv.no, by: who() });
+  }
+  /** Retur: tarik kembali poin sebanding nilai retur (maks. poin yang didapat dari faktur itu). */
+  function reversePointsForReturn(inv, r) {
+    if (!inv.memberId || !inv.pointsEarned) return;
+    const taken = -state.pointLog.filter((l) => l.ref === inv.id && l.type === 'reverse').reduce((a, l) => a + l.points, 0);
+    const pts = Math.min(inv.pointsEarned - taken, Math.ceil(round2(r.total) / PT().per));
+    if (pts > 0) { state.pointLog.push({ id: uid(), memberId: inv.memberId, date: r.date, points: -pts, type: 'reverse', ref: inv.id, retId: r.id, note: 'Retur ' + r.no + ' (' + inv.no + ')', by: who() }); r.pointsReversed = pts; }
+  }
+
+  function memberForm(m) {
+    const isNew = !m;
+    m = m || { name: '', phone: '', code: '', birth: '', note: '', active: true };
+    openModal(isNew ? 'Daftarkan Member' : 'Ubah Member ' + m.code, `
+      <form id="f" class="form-grid">
+        <div class="full"><label>Nama</label><input name="name" value="${esc(m.name)}" required maxlength="60"></div>
+        <div><label>No. WhatsApp</label><input name="phone" type="tel" value="${m.phone ? '0' + m.phone.slice(2) : ''}" placeholder="08xx…"></div>
+        <div><label>No. kartu member</label><input name="code" value="${esc(m.code)}" placeholder="${isNew ? 'otomatis (M000xx)' : ''}" maxlength="30"></div>
+        <div><label>Tanggal lahir <span class="muted">(opsional)</span></label><input name="birth" type="date" value="${m.birth || ''}"></div>
+        <div style="display:flex;align-items:flex-end"><label style="display:flex;gap:8px;align-items:center;margin:0;color:var(--text)"><input type="checkbox" name="active" ${m.active !== false ? 'checked' : ''} style="width:auto"> Aktif</label></div>
+        <div class="full"><label>Catatan</label><input name="note" value="${esc(m.note || '')}"></div>
+        <div class="full form-actions"><button type="button" class="btn" data-close>Batal</button><button class="btn btn-primary">Simpan</button></div>
+      </form>`, (root) => {
+      $('#f', root).onsubmit = (e) => {
+        e.preventDefault();
+        const fd = Object.fromEntries(new FormData(e.target));
+        const name = fd.name.trim();
+        const phone = normPhone(fd.phone);
+        if (fd.phone.trim() && !validPhone(phone)) return toast('Nomor WhatsApp tidak valid.', 'error');
+        if (phone && state.members.some((x) => x !== m && x.phone === phone)) return toast('Nomor ini sudah terdaftar sebagai member lain.', 'error');
+        const code = fd.code.trim().toUpperCase();
+        if (code && state.members.some((x) => x !== m && x.code === code)) return toast(`No. kartu ${code} sudah dipakai.`, 'error');
+        const data = { name, phone, birth: fd.birth, note: fd.note.trim(), active: !!fd.active };
+        if (isNew) { m = Object.assign({ id: uid(), code: code || nextMemberCode(), joined: today() }, data); state.members.push(m); }
+        else Object.assign(m, data, code ? { code } : {});
+        if (phone) setPhone(name, phone);
+        logAct((isNew ? 'Mendaftarkan' : 'Mengubah') + ' member ' + m.code + ' ' + name);
+        save(); closeModal(); render(); toast(isNew ? `Member ${m.code} terdaftar` : 'Member disimpan');
+      };
+    });
+  }
+
+  function memberCardHTML(m) {
+    const s = state.settings;
+    return `<div class="member-card">
+      <div class="mc-top">${s.logo ? `<img src="${s.logo}" alt="">` : ''}<div><strong>${esc(s.name)}</strong><small>KARTU MEMBER</small></div></div>
+      <div class="mc-name">${esc(m.name)}</div>
+      <div class="mc-code">${esc(m.code)}</div>
+      <div class="mc-foot"><span>Sejak ${fmtDate(m.joined)}</span>${m.phone ? `<span>${esc(fmtPhone(m.phone))}</span>` : ''}</div>
+    </div>`;
+  }
+
+  function memberDetail(m) {
+    const bal = pointsOf(m.id), st = memberStats(m.id);
+    const log = state.pointLog.filter((l) => l.memberId === m.id).sort((a, b) => (b.date + b.id).localeCompare(a.date + a.id));
+    const typeName = { earn: ['Dapat', 'badge-green'], redeem: ['Tukar', 'badge-blue'], reverse: ['Retur', 'badge-yellow'], adjust: ['Koreksi', 'badge-gray'], expire: ['Kedaluwarsa', 'badge-red'] };
+    openModal('Member ' + m.code, `<div id="mdBox">
+      <div class="member-head">
+        ${memberCardHTML(m)}
+        <div>
+          <div class="muted">Saldo poin</div><div class="stat-value">${fmtNum(bal)} <span style="font-size:14px" class="muted">≈ ${rupiah(bal * PT().value)}</span></div>
+          <div class="muted mt" style="font-size:13px">${fmtNum(st.count)} transaksi · total belanja ${rupiah(st.total)}${st.last ? ' · terakhir ' + fmtDate(st.last) : ''}</div>
+          ${m.birth ? `<div class="muted" style="font-size:13px">Ulang tahun ${fmtDate(m.birth).replace(/ \d{4}$/, '')}</div>` : ''}
+          <div class="toolbar mt" style="margin-bottom:0">
+            <button class="btn btn-sm" id="mdEdit">Ubah</button>
+            ${can('delete') ? '<button class="btn btn-sm" id="mdAdj">± Koreksi poin</button>' : ''}
+            <button class="btn btn-sm" id="mdCard">🖨 Cetak kartu</button>
+            ${m.phone ? '<button class="btn btn-sm btn-wa" id="mdWa">📱 Info poin</button>' : ''}
+          </div>
+        </div>
+      </div>
+      <h3 class="mt">Riwayat Poin</h3>
+      <div class="table-wrap" style="max-height:300px"><table><thead><tr><th>Tanggal</th><th>Jenis</th><th>Keterangan</th><th class="num">Poin</th></tr></thead>
+        <tbody>${log.length ? log.map((l) => `<tr><td>${fmtDate(l.date)}</td><td><span class="badge ${typeName[l.type][1]}">${typeName[l.type][0]}</span></td><td>${esc(l.note)}${l.by ? ` <span class="muted">· ${esc(l.by)}</span>` : ''}</td><td class="num ${l.points < 0 ? 'text-red' : 'text-green'}">${l.points > 0 ? '+' : ''}${fmtNum(l.points)}</td></tr>`).join('') : '<tr><td colspan="4" class="empty">Belum ada riwayat poin.</td></tr>'}</tbody></table></div>
+      <div class="form-actions"><button class="btn" data-close>Tutup</button></div></div>`, (root) => {
+      $('#mdEdit', root).onclick = () => memberForm(m);
+      $('#mdCard', root).onclick = () => printHTML(`<div class="print-area" style="display:flex;justify-content:center;padding-top:20px">${memberCardHTML(m)}</div>`);
+      if ($('#mdWa', root)) $('#mdWa', root).onclick = () => openWa(m.phone, [`Halo ${m.name} 👋`, '', `Saldo poin member *${state.settings.name}* Anda (${m.code}): *${fmtNum(bal)} poin*${bal ? ` (senilai ${rupiah(bal * PT().value)})` : ''}.`,
+        `Setiap belanja ${rupiah(PT().per)} dapat 1 poin; tukarkan minimal ${fmtNum(PT().minRedeem)} poin saat belanja di kasir.`, '', 'Terima kasih sudah berbelanja 🙏'].join('\n'));
+      if ($('#mdAdj', root)) $('#mdAdj', root).onclick = () => {
+        const v = prompt(`Koreksi poin ${m.name} (saldo ${fmtNum(bal)}).\nIsi angka positif untuk menambah, negatif untuk mengurangi:`);
+        if (v === null) return;
+        const pts = Math.round(num(v));
+        if (!pts) return toast('Isi jumlah poin.', 'error');
+        if (bal + pts < 0) return toast('Saldo poin tidak boleh minus.', 'error');
+        const why = prompt('Alasan koreksi:') || '';
+        if (!why.trim()) return toast('Isi alasan koreksi.', 'error');
+        state.pointLog.push({ id: uid(), memberId: m.id, date: today(), points: pts, type: 'adjust', note: why.trim(), by: who() });
+        logAct(`Koreksi poin ${m.code} ${pts > 0 ? '+' : ''}${pts}: ${why.trim()}`);
+        save(); memberDetail(m); toast('Poin dikoreksi');
+      };
+    }, true);
+  }
+
+  function renderMembers(el) {
+    const p = PT();
+    const m = monthKey(today());
+    const monthLog = state.pointLog.filter((l) => monthKey(l.date) === m);
+    const outstanding = state.members.reduce((a, x) => a + Math.max(0, pointsOf(x.id)), 0);
+    const bdays = state.members.filter((x) => x.active !== false && x.birth && x.birth.slice(5, 7) === today().slice(5, 7));
+    el.innerHTML = `<div id="memPage">
+      <div class="grid grid-4">
+        <div class="card"><div class="stat-label">Member aktif</div><div class="stat-value">${fmtNum(state.members.filter((x) => x.active !== false).length)}</div><div class="stat-sub">${fmtNum(state.members.filter((x) => monthKey(x.joined) === m).length)} baru bulan ini</div></div>
+        <div class="card"><div class="stat-label">Poin beredar</div><div class="stat-value">${fmtNum(outstanding)}</div><div class="stat-sub">kewajiban ≈ ${rupiah(outstanding * p.value)}</div></div>
+        <div class="card"><div class="stat-label">Poin bulan ini</div><div class="stat-value">+${fmtNum(monthLog.filter((l) => l.type === 'earn').reduce((a, l) => a + l.points, 0))}</div><div class="stat-sub">ditukar ${fmtNum(-monthLog.filter((l) => l.type === 'redeem').reduce((a, l) => a + l.points, 0))} poin</div></div>
+        <div class="card"><div class="stat-label">Belanja member bulan ini</div><div class="stat-value">${rupiah(state.sales.filter((x) => x.memberId && monthKey(x.date) === m).reduce((a, x) => a + x.total, 0))}</div><div class="stat-sub">dari total ${rupiah(state.sales.filter((x) => monthKey(x.date) === m).reduce((a, x) => a + x.total, 0))}</div></div>
+      </div>
+      <div class="card mt">
+        <form id="ptf" class="toolbar" style="margin:0;flex-wrap:wrap">
+          <label class="inline"><input type="checkbox" name="on" ${p.on ? 'checked' : ''}> <strong>Program poin aktif</strong></label>
+          <label class="inline">Dapat 1 poin tiap belanja Rp <input name="per" type="number" min="1" step="any" value="${p.per}" style="width:100px"></label>
+          <label class="inline">1 poin = Rp <input name="value" type="number" min="0.01" step="any" value="${p.value}" style="width:80px"></label>
+          <label class="inline">Tukar minimal <input name="minRedeem" type="number" min="1" step="1" value="${p.minRedeem}" style="width:70px"> poin</label>
+          <label class="inline">Maks. <input name="maxPct" type="number" min="1" max="100" step="1" value="${p.maxPct}" style="width:60px">% dari belanja</label>
+          ${can('delete') ? '<button class="btn btn-sm btn-primary">Simpan</button>' : ''}
+        </form>
+        <div class="muted" style="font-size:12px;margin-top:6px">Setara cashback ${fmtPct(p.per > 0 ? p.value / p.per : 0)} dari belanja. Poin ditukar di Kasir sebagai potongan harga.</div>
+      </div>
+      ${bdays.length ? `<div class="card mt bday">🎂 Ulang tahun bulan ini: ${bdays.map((x) => `<a href="#" data-view="${x.id}">${esc(x.name)}</a> (${+x.birth.slice(8)} ${MONTHS[+x.birth.slice(5, 7) - 1]})`).join(', ')}</div>` : ''}
+      <div class="toolbar mt"><input id="mq" placeholder="🔍 Cari nama, no. kartu, atau WA…" style="max-width:320px"><span class="spacer"></span><button class="btn btn-primary" id="addM">+ Member</button></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>No. Kartu</th><th>Nama</th><th>WhatsApp</th><th class="num">Poin</th><th class="num">Transaksi</th><th class="num">Total Belanja</th><th>Terakhir</th><th></th></tr></thead>
+        <tbody id="mrows"></tbody></table></div></div>`;
+    const draw = () => {
+      const q = $('#mq').value.trim().toLowerCase();
+      const rows = state.members.filter((x) => !q || (x.name + ' ' + x.code + ' ' + x.phone).toLowerCase().includes(q) || (normPhone(q) && x.phone.includes(normPhone(q))))
+        .map((x) => Object.assign({ m: x, pts: pointsOf(x.id) }, memberStats(x.id))).sort((a, b) => b.total - a.total || a.m.name.localeCompare(b.m.name));
+      $('#mrows').innerHTML = rows.length ? rows.map((r) => `<tr class="${r.m.active === false ? 'plan-off' : ''}">
+        <td><span class="promo-code">${esc(r.m.code)}</span></td><td><a href="#" data-view="${r.m.id}"><strong>${esc(r.m.name)}</strong></a>${r.m.active === false ? ' <span class="badge badge-gray">nonaktif</span>' : ''}</td>
+        <td>${r.m.phone ? esc(fmtPhone(r.m.phone)) : '<span class="muted">—</span>'}</td><td class="num"><strong>${fmtNum(r.pts)}</strong></td>
+        <td class="num">${fmtNum(r.count)}</td><td class="num">${rupiah(r.total)}</td><td>${r.last ? fmtDate(r.last) : '<span class="muted">—</span>'}</td>
+        <td class="actions"><button class="btn btn-sm" data-view="${r.m.id}">Detail</button></td></tr>`).join('')
+        : `<tr><td colspan="8" class="empty">${state.members.length ? 'Tidak ditemukan.' : 'Belum ada member. Daftarkan pelanggan tetap agar mereka mengumpulkan poin setiap belanja.'}</td></tr>`;
+    };
+    $('#mq').oninput = draw;
+    $('#addM').onclick = () => memberForm();
+    $('#memPage').addEventListener('click', (e) => { const a = e.target.closest('[data-view]'); if (!a) return; e.preventDefault(); memberDetail(memberOf(a.dataset.view)); });
+    $('#ptf').onsubmit = (e) => {
+      e.preventDefault();
+      const fd = Object.fromEntries(new FormData(e.target));
+      const np = { on: !!fd.on, per: num(fd.per), value: num(fd.value), minRedeem: Math.max(1, Math.round(num(fd.minRedeem))), maxPct: Math.min(100, Math.max(1, Math.round(num(fd.maxPct)))) };
+      if (!(np.per > 0 && np.value > 0)) return toast('Isi nilai poin yang benar.', 'error');
+      if (np.value / np.per > 0.2 && !confirm(`Cashback ${fmtPct(np.value / np.per)} cukup besar. Tetap simpan?`)) return;
+      state.settings.points = np; logAct('Mengubah aturan poin member'); save(); render(); toast('Aturan poin disimpan');
+    };
+    draw();
+  }
+
+  // =========================================================
   // PROMO OTOMATIS (berlaku di kasir)
   // =========================================================
   // type: 'pct'  = diskon % harga barang       'rp'  = potongan Rp per satuan dasar
@@ -3397,8 +3583,8 @@
   const CART_KEY = STORAGE_KEY + '-pos-cart';
   let pos = loadCart();
   function loadCart() {
-    try { return Object.assign({ items: [], discount: '', code: '', party: '', method: 'Tunai', received: '' }, JSON.parse(localStorage.getItem(CART_KEY) || '{}')); }
-    catch (e) { return { items: [], discount: '', code: '', party: '', method: 'Tunai', received: '' }; }
+    try { return Object.assign({ items: [], discount: '', code: '', memberId: '', usePoints: '', party: '', method: 'Tunai', received: '' }, JSON.parse(localStorage.getItem(CART_KEY) || '{}')); }
+    catch (e) { return { items: [], discount: '', code: '', memberId: '', usePoints: '', party: '', method: 'Tunai', received: '' }; }
   }
   /** Harga keranjang selalu mengikuti harga eceran/grosir sesuai jumlah. */
   function repriceCart() {
@@ -3446,7 +3632,7 @@
     if (heldWh(h) !== posWh() && warehouse(heldWh(h)) && !warehouse(heldWh(h)).deleted) {
       state.settings.posWarehouse = heldWh(h); save(); movedWh = whName(heldWh(h));
     }
-    pos = Object.assign({ items: [], discount: '', code: '', party: '', method: 'Tunai', received: '' }, h.cart, { received: '' });
+    pos = Object.assign({ items: [], discount: '', code: '', memberId: '', usePoints: '', party: '', method: 'Tunai', received: '' }, h.cart, { received: '' });
     // sesuaikan dengan stok terkini (barang bisa terhapus atau stok berubah sejak ditahan)
     const notes = [];
     pos.items = pos.items.filter((i) => {
@@ -3505,7 +3691,7 @@
     }, true);
   }
 
-  const resetCart = () => { pos = { items: [], discount: '', code: '', party: '', method: pos.method === 'Tunai' ? 'Tunai' : pos.method, received: '' }; saveCart(); };
+  const resetCart = () => { pos = { items: [], discount: '', code: '', memberId: '', usePoints: '', party: '', method: pos.method === 'Tunai' ? 'Tunai' : pos.method, received: '' }; saveCart(); };
 
   function cartTotals() {
     repriceCart(); // promo berjadwal (jam/hari) selalu dihitung ulang
@@ -3515,11 +3701,21 @@
     const d = String(pos.discount || '').trim();
     let manual = d.endsWith('%') ? afterPromo * Math.min(100, num(d)) / 100 : num(d);
     manual = Math.round(Math.max(0, Math.min(manual, afterPromo)));
-    const discount = pr.total + manual;
+    // tukar poin member
+    const member = pos.memberId && PT().on ? memberOf(pos.memberId) : null;
+    const base = afterPromo - manual;
+    const balance = member ? pointsOf(member.id) : 0;
+    const pointsMax = member ? Math.max(0, Math.floor(Math.min(balance, (base * PT().maxPct / 100) / PT().value) + 1e-9)) : 0;
+    let pointsUsed = Math.max(0, Math.min(Math.floor(num(pos.usePoints)), pointsMax));
+    const pointsShort = pointsUsed > 0 && pointsUsed < PT().minRedeem;
+    if (pointsShort) pointsUsed = 0;
+    const pointsDisc = Math.round(pointsUsed * PT().value);
+    const discount = pr.total + manual + pointsDisc;
     const total = subtotal - discount;
+    const pointsEarned = member ? pointsEarnFor(total) : 0;
     const received = pos.method === 'Tunai' ? num(pos.received) : total;
     const saved = round2(pos.items.reduce((a, i) => a + Math.max(0, (i.listPrice || i.price) - i.price) * i.qty, 0));
-    return { subtotal, discount, manual, promo: pr, total, received, change: Math.max(0, received - total), count: pos.items.reduce((a, i) => a + i.qty, 0), saved };
+    return { subtotal, discount, manual, promo: pr, member, balance, pointsMax, pointsUsed, pointsShort, pointsDisc, pointsEarned, total, received, change: Math.max(0, received - total), count: pos.items.reduce((a, i) => a + i.qty, 0), saved };
   }
 
   const stockMsg = (p) => `Stok "${p.name}" tinggal ${fmtNum(available(p))} ${p.unit}` + (heldQty(p.id) ? ` (${fmtNum(heldQty(p.id))} dipesan transaksi ditahan).` : '.');
@@ -3641,6 +3837,13 @@
         <div class="pos-row"><label for="posDisc" style="margin:0">Diskon <span class="muted">(Rp atau %)</span></label><span style="display:flex;gap:6px">${state.promos.some((x) => x.code && x.active) ? `<input id="posCode" value="${esc(pos.code)}" placeholder="Kode promo" style="width:110px;text-transform:uppercase" title="Kode voucher promo">` : ''}<input id="posDisc" value="${esc(pos.discount)}" placeholder="0" style="width:90px;text-align:right"></span></div>
         ${pos.code && !state.promos.some((x) => x.code && x.code === pos.code.trim().toUpperCase() && promoLive(x)) ? '<div class="pos-row text-red" style="font-size:12px"><span>Kode promo tidak berlaku</span><span></span></div>' : ''}
         ${tt.manual ? `<div class="pos-row muted"><span></span><span>− ${rupiah(tt.manual)}</span></div>` : ''}
+        ${PT().on ? (tt.member ? `<div class="pos-member">
+            <div class="pm-head"><span>👑 <strong>${esc(tt.member.name)}</strong> <span class="muted">${esc(tt.member.code)}</span></span><span>${fmtNum(tt.balance)} poin <button class="icon-btn" id="pmRemove" title="Lepas member">✕</button></span></div>
+            ${tt.balance >= PT().minRedeem ? `<div class="pm-redeem"><label for="pmUse" style="margin:0">Tukar poin <span class="muted">(maks ${fmtNum(tt.pointsMax)})</span></label><span style="display:flex;gap:4px"><input id="pmUse" type="number" min="0" max="${tt.pointsMax}" step="1" value="${esc(pos.usePoints)}" placeholder="0" style="width:80px;text-align:right"><button class="btn btn-sm" id="pmMax" ${tt.pointsMax >= PT().minRedeem ? '' : 'disabled'}>Maks</button></span></div>` : `<div class="muted" style="font-size:12px">Poin bisa ditukar mulai ${fmtNum(PT().minRedeem)} poin.</div>`}
+            ${tt.pointsShort ? `<div class="text-red" style="font-size:12px">Minimal tukar ${fmtNum(PT().minRedeem)} poin.</div>` : ''}
+            ${tt.pointsDisc ? `<div class="pos-row promo-row"><span>Tukar ${fmtNum(tt.pointsUsed)} poin</span><span>− ${rupiah(tt.pointsDisc)}</span></div>` : ''}
+            <div class="muted" style="font-size:12px">Dapat <strong>+${fmtNum(tt.pointsEarned)} poin</strong> dari transaksi ini</div>
+          </div>` : `<div class="pos-member-find"><input id="pmFind" placeholder="👑 No. member / WA (Enter)" list="memberList" autocomplete="off"><datalist id="memberList">${state.members.filter((m) => m.active !== false).map((m) => `<option value="${esc(m.code)}">${esc(m.name)}${m.phone ? ' · ' + esc(fmtPhone(m.phone)) : ''}</option>`).join('')}</datalist><button class="btn btn-sm" id="pmNew" title="Daftarkan member baru">+ Daftar</button></div>`) : ''}
         <div class="pos-row pos-total"><span>TOTAL</span><span>${rupiah(tt.total)}</span></div>
         <div class="pos-methods">${['Tunai', 'QRIS', 'Transfer', 'Kartu'].map((m) => `<button class="chip ${pos.method === m ? 'active' : ''}" data-method="${m}">${m}</button>`).join('')}</div>
         ${pos.method === 'Tunai' ? `
@@ -3665,6 +3868,16 @@
       $('#posDisc').oninput = (e) => { pos.discount = e.target.value; saveCart(); refresh('posDisc'); };
       if ($('#posCode')) $('#posCode').oninput = (e) => { pos.code = e.target.value; saveCart(); refresh('posCode'); };
       $('#posParty').oninput = (e) => { pos.party = e.target.value; saveCart(); };
+      const attach = (m) => { pos.memberId = m.id; pos.usePoints = ''; if (!pos.party.trim()) pos.party = m.name; saveCart(); refresh(); toast(`Member ${m.name}: ${fmtNum(pointsOf(m.id))} poin`); };
+      if ($('#pmFind')) {
+        const find = () => { const v = $('#pmFind').value; const m = findMember(v); if (!m) return toast(v.trim() ? 'Member tidak ditemukan.' : 'Ketik no. kartu atau no. WA member.', 'error'); attach(m); };
+        $('#pmFind').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); find(); } };
+        $('#pmFind').onchange = () => { if (findMember($('#pmFind').value)) find(); };
+        $('#pmNew').onclick = () => memberForm();
+      }
+      if ($('#pmRemove')) $('#pmRemove').onclick = () => { const m = memberOf(pos.memberId); if (m && pos.party === m.name) pos.party = ''; pos.memberId = ''; pos.usePoints = ''; saveCart(); refresh(); };
+      if ($('#pmUse')) $('#pmUse').oninput = (e) => { pos.usePoints = e.target.value; saveCart(); refresh('pmUse'); };
+      if ($('#pmMax')) $('#pmMax').onclick = () => { pos.usePoints = String(cartTotals().pointsMax); saveCart(); refresh(); };
       if ($('#posCash')) $('#posCash').oninput = (e) => { pos.received = e.target.value; saveCart(); refresh('posCash'); };
       $$('[data-method]', el).forEach((b) => (b.onclick = () => { pos.method = b.dataset.method; saveCart(); refresh(); }));
       $$('[data-cash]', el).forEach((b) => (b.onclick = () => { pos.received = b.dataset.cash; saveCart(); refresh(); $('#posPay').focus(); }));
@@ -3683,8 +3896,10 @@
       if (problem) return toast(problem, 'error');
       const inv = commitInvoice('sale', {
         date: today(), party: pos.party.trim(), items, discount: tt.discount, method: pos.method, credit: false, warehouseId: posWh(),
-        extra: Object.assign({ pos: true, cash: { received: tt.received, change: tt.change } }, tt.promo.list.length ? { promos: tt.promo.list, promoDisc: tt.promo.total } : {}),
+        extra: Object.assign({ pos: true, cash: { received: tt.received, change: tt.change } }, tt.promo.list.length ? { promos: tt.promo.list, promoDisc: tt.promo.total } : {},
+          tt.member ? { memberId: tt.member.id, pointsUsed: tt.pointsUsed, pointsDisc: tt.pointsDisc, pointsEarned: tt.pointsEarned } : {}),
       });
+      bookInvoicePoints(inv);
       save();
       resetCart();
       refresh();
@@ -3767,7 +3982,7 @@
   /** HTML struk thermal. */
   /** Promo tingkat transaksi (belanja minimal) & diskon manual pada faktur. */
   const trxPromos = (inv) => (inv.promos || []).filter((x) => !inv.items.some((i) => i.promoId === x.id));
-  const manualDisc = (inv) => round2((inv.discount || 0) - (inv.promoDisc || 0));
+  const manualDisc = (inv) => round2((inv.discount || 0) - (inv.promoDisc || 0) - (inv.pointsDisc || 0));
   const savedOf = (inv) => round2(inv.items.reduce((a, i) => a + (i.listPrice > i.price ? (i.listPrice - i.price) * i.qty : 0), 0));
   function receiptHTML(inv, copy) {
     const s = state.settings;
@@ -3793,10 +4008,12 @@
       ${savedOf(inv) ? row('Hemat grosir', n(savedOf(inv))) : ''}
       ${trxPromos(inv).map((x) => row(esc(x.name), '-' + n(x.amount))).join('')}
       ${manualDisc(inv) ? row('Diskon', '-' + n(manualDisc(inv))) : ''}
+      ${inv.pointsDisc ? row('Tukar ' + fmtNum(inv.pointsUsed) + ' poin', '-' + n(inv.pointsDisc)) : ''}
       ${row('TOTAL', n(inv.total), 'r-total')}
       ${inv.promoDisc ? `<div class="r-center">Anda hemat promo ${n(inv.promoDisc)}</div>` : ''}
       ${inv.method === 'Tempo' ? row('Dibayar', n(paidOf(inv))) + row('Sisa (tempo)', n(remainingOf(inv))) + (inv.dueDate ? row('Jatuh tempo', fmtDate(inv.dueDate)) : '')
         : row(esc(inv.method || 'Tunai'), n(cash.received || inv.total)) + (cash.change ? row('Kembali', n(cash.change)) : '')}
+      ${inv.memberId && memberOf(inv.memberId) ? `<div class="r-line"></div>${row('Member', esc(memberOf(inv.memberId).code))}${row('Poin didapat', '+' + fmtNum(inv.pointsEarned || 0))}${inv.pointsUsed ? row('Poin ditukar', '-' + fmtNum(inv.pointsUsed)) : ''}${row('Saldo poin', fmtNum(pointsOf(inv.memberId)))}` : ''}
       <div class="r-line"></div>
       ${(s.receiptFooter || '').split('\n').filter(Boolean).map((l) => `<div class="r-center">${esc(l)}</div>`).join('')}
       <div class="r-feed"></div>
@@ -3809,7 +4026,8 @@
     const cash = inv.cash || {};
     return [`*${state.settings.name}*`, `${inv.no} · ${fmtDate(inv.date)}${inv.time ? ' ' + inv.time : ''}`, '',
       ...inv.items.map((i) => `${i.name}\n  ${fmtNum(i.qty)}${fac(i) > 1 ? ' ' + i.unit : ''} x ${n(i.price)}${i.listPrice > i.price ? ' (grosir)' : ''} = ${n(i.qty * i.price)}${i.promoDisc ? `\n  🏷 ${i.promo}: -${n(i.promoDisc)}` : ''}`), '',
-      `Subtotal: ${n(inv.subtotal)}`, savedOf(inv) ? `Hemat grosir: ${n(savedOf(inv))}` : '', ...trxPromos(inv).map((x) => `${x.name}: -${n(x.amount)}`), manualDisc(inv) ? `Diskon: -${n(manualDisc(inv))}` : '', `*TOTAL: ${n(inv.total)}*`, inv.promoDisc ? `Hemat promo: ${n(inv.promoDisc)}` : '',
+      `Subtotal: ${n(inv.subtotal)}`, savedOf(inv) ? `Hemat grosir: ${n(savedOf(inv))}` : '', ...trxPromos(inv).map((x) => `${x.name}: -${n(x.amount)}`), manualDisc(inv) ? `Diskon: -${n(manualDisc(inv))}` : '', inv.pointsDisc ? `Tukar ${fmtNum(inv.pointsUsed)} poin: -${n(inv.pointsDisc)}` : '', `*TOTAL: ${n(inv.total)}*`,
+      inv.memberId && memberOf(inv.memberId) ? `👑 Poin +${fmtNum(inv.pointsEarned || 0)} · saldo ${fmtNum(pointsOf(inv.memberId))} poin` : '', inv.promoDisc ? `Hemat promo: ${n(inv.promoDisc)}` : '',
       `${inv.method}: ${n(cash.received || inv.total)}`, cash.change ? `Kembali: ${n(cash.change)}` : '', '',
       ...(state.settings.receiptFooter || '').split('\n')].filter((l, i, a) => l !== '' || a[i - 1] !== '').join('\n').trim();
   }
@@ -5584,6 +5802,14 @@
     }
     addDebt('receivable', dateAt(5, 1), 'Pak Rahmat', 'Saldo piutang lama (sebelum pakai aplikasi)', 750000, dateAt(4, 15), false);
     addDebt('receivable', dateAt(1, 20), 'Dodi (karyawan)', 'Kasbon karyawan', 500000, addDays(dateAt(1, 20), 45), true);
+    // contoh member: beberapa penjualan tanpa nama pelanggan dijadikan belanja member
+    state.members = [['Sari Wulandari', '6281234500011'], ['Andi Pratama', '6281234500022'], ['Rina Kusuma', '6281234500033']]
+      .map(([name, phone]) => ({ id: uid(), code: nextMemberCode(), name, phone, joined: dateAt(3, 2), birth: '', note: '', active: true }));
+    state.sales.filter((x) => !x.party).slice(-9).forEach((inv, k) => {
+      const m = state.members[k % 3];
+      Object.assign(inv, { memberId: m.id, party: m.name, pointsEarned: pointsEarnFor(inv.total) });
+      bookInvoicePoints(inv);
+    });
     save();
   }
 

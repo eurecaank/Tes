@@ -9,6 +9,7 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 |---|---|
 | **Dashboard** | Saldo kas, penjualan & laba bulan ini, nilai persediaan, grafik arus kas 6 bulan, peringatan stok menipis |
 | **Data Barang** | Tambah/edit/hapus barang (SKU, kategori, satuan, harga beli/jual, margin, stok minimum), filter, export CSV, **impor massal dari Excel/Google Sheets/CSV** dengan pratinjau |
+| **Member & Poin** | Daftar member dengan no. kartu, poin otomatis dari belanja di kasir, tukar poin jadi potongan, riwayat & koreksi poin, kartu member siap cetak, info poin via WhatsApp, pengingat ulang tahun |
 | **Shift Kasir & Laci** | Buka shift dengan modal awal, catat uang diambil/ditambah ke laci, tutup shift dengan hitung uang per pecahan; selisih lebih/kurang otomatis, laporan shift thermal, dan riwayat shift per kasir |
 | **Promo Otomatis** | Diskon % atau potongan Rp per barang/kategori, beli X gratis Y, dan diskon belanja minimal; bisa dijadwalkan per tanggal, hari, dan jam, atau memakai kode voucher. Diterapkan otomatis di kasir dan tercatat di struk serta laporan |
 | **Rencana Belanja** | Usulan pembelian ulang otomatis dari stok minimum dan rata-rata penjualan (dikurangi retur); dikelompokkan per pemasok, lalu langsung jadi faktur pembelian, pesanan WhatsApp, atau daftar pesanan cetak |
@@ -100,6 +101,35 @@ Ada di **Laporan**, mengikuti periode yang dipilih.
 - **Jam ramai**, untuk mengatur jadwal kasir atau promo happy hour.
 
 Angkanya sudah bersih dari diskon, promo, dan retur, jadi totalnya sama dengan laporan laba rugi.
+
+## Member & Poin Pelanggan
+
+1. **Atur program poin** di **Transaksi → 👑 Member** (hanya pemilik/admin):
+   - Dapat 1 poin tiap belanja Rp X (default Rp 10.000).
+   - Nilai 1 poin = Rp Y (default Rp 100, setara cashback 1%).
+   - Minimal poin yang boleh ditukar.
+   - Persentase maksimal belanja yang boleh dibayar dengan poin.
+2. **Daftarkan member** (+ Member): nama, no. WhatsApp, dan tanggal lahir (opsional). No. kartu dibuat otomatis (M00001) atau bisa diisi sendiri, mis. nomor kartu fisik. Kasir juga bisa mendaftarkan member, langsung dari layar kasir (**+ Daftar**).
+3. **Di kasir:**
+   - Ketik atau scan no. kartu atau no. WA member di kolom 👑, lalu tekan Enter.
+   - Saldo poin langsung tampil, beserta poin yang akan didapat dari transaksi itu.
+   - Isi jumlah poin yang ditukar, atau klik **Maks**. Potongannya langsung mengurangi total.
+4. **Perhitungan poin:**
+   - Poin dihitung dari total yang **dibayar**, setelah promo, diskon, dan tukar poin.
+   - Tukar poin dicatat sebagai potongan harga, sehingga mengurangi pendapatan di laporan.
+   - Struk menampilkan poin yang didapat, poin yang ditukar, dan saldo poin.
+5. **Retur dan pembatalan:**
+   - **Retur** menarik kembali poin sebanding nilai barang yang diretur.
+   - **Membatalkan retur atau menghapus faktur** mengembalikan saldo poin seperti semula.
+6. **Detail member:**
+   - Kartu member (ukuran kartu ATM) yang bisa dicetak.
+   - Riwayat poin.
+   - **Koreksi poin**, wajib dengan alasan (pemilik/admin).
+   - Kirim info saldo poin via WhatsApp.
+7. Halaman Member juga menampilkan:
+   - Poin beredar (kewajiban toko).
+   - Belanja member bulan ini.
+   - Daftar member yang **berulang tahun bulan ini**, untuk ucapan atau promo.
 
 ## Shift Kasir & Hitung Uang Laci
 
