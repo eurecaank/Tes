@@ -259,6 +259,28 @@
     return `<div><label>${label || 'Gudang'}</label><select name="${name}" ${attrs}>${warehouses().map((w) => `<option value="${w.id}" ${w.id === selected ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select></div>`;
   }
   /** Ringkasan stok per gudang, mis. "UTM 10 · TKO 5". */
+  // ---------- Harga grosir ----------
+  // p.tiers = [{ min, price }] urut naik; harga berlaku untuk seluruh jumlah di baris jika qty >= min.
+  const tiersOf = (p) => (Array.isArray(p.tiers) ? p.tiers : []).filter((t) => t.min > 1 && t.price > 0).sort((a, b) => a.min - b.min);
+  function priceFor(p, qty) {
+    let price = p.sellPrice;
+    tiersOf(p).forEach((t) => { if (qty >= t.min) price = t.price; });
+    return price;
+  }
+  /** Tingkat grosir berikutnya yang belum tercapai, untuk saran "tambah X lagi". */
+  const nextTier = (p, qty) => tiersOf(p).find((t) => qty < t.min && t.price < priceFor(p, qty));
+  function tierProblem(tiers, sell) {
+    for (let i = 0; i < tiers.length; i++) {
+      const t = tiers[i];
+      if (!(t.min >= 2)) return 'Jumlah minimum harga grosir harus 2 atau lebih.';
+      if (!(t.price > 0)) return 'Isi harga untuk setiap tingkat grosir.';
+      if (sell && t.price >= sell) return `Harga grosir ${rupiah(t.price)} harus lebih murah dari harga eceran ${rupiah(sell)}.`;
+      if (i && t.min === tiers[i - 1].min) return 'Ada dua tingkat grosir dengan jumlah minimum yang sama.';
+      if (i && t.price >= tiers[i - 1].price) return `Tingkat ≥${fmtNum(t.min)} harus lebih murah dari tingkat ≥${fmtNum(tiers[i - 1].min)}.`;
+    }
+    return '';
+  }
+  const tierText = (p) => tiersOf(p).map((t) => `≥${fmtNum(t.min)}: ${rupiah(t.price)}`).join(' · ');
   const stockBreakdown = (p) => warehouses().filter((w) => stockAt(p, w.id)).map((w) => `${esc(w.code || w.name)} ${fmtNum(stockAt(p, w.id))}`).join(' · ');
 
   function addTransaction(t) {
@@ -970,7 +992,7 @@
         const badge = qty <= 0 ? 'badge-red' : qty <= p.minStock ? 'badge-yellow' : 'badge-green';
         return `<tr>
           <td>${esc(p.sku)}</td><td><strong>${esc(p.name)}</strong></td><td>${esc(p.category) || '<span class="muted">-</span>'}</td>
-          <td class="num">${rupiah(p.buyPrice)}</td><td class="num">${rupiah(p.sellPrice)}</td>
+          <td class="num">${rupiah(p.buyPrice)}</td><td class="num">${rupiah(p.sellPrice)}${tiersOf(p).length ? `<div class="muted" style="font-size:11px" title="${esc(tierText(p))}">grosir ${tiersOf(p).length} tingkat · mulai ${rupiah(tiersOf(p).slice(-1)[0].price)}</div>` : ''}</td>
           <td class="num ${margin < 0 ? 'text-red' : ''}">${margin.toFixed(1)}%</td>
           <td class="num"><span class="badge ${badge}">${fmtNum(qty)} ${esc(p.unit)}</span>${multiWh() && !wf && p.stock ? `<div class="muted" style="font-size:11px">${stockBreakdown(p)}</div>` : ''}</td>
           <td class="num">${rupiah(qty * p.buyPrice)}</td>
@@ -987,7 +1009,7 @@
     $('#exportBtn').onclick = () => {
       const whs = multiWh() ? warehouses() : [];
       const rows = [['SKU', 'Barcode', 'Nama', 'Kategori', 'Satuan', 'Harga Beli', 'Harga Jual', 'Stok Total', ...whs.map((w) => 'Stok ' + w.name), 'Stok Minimum', 'Nilai Stok']];
-      state.products.forEach((p) => rows.push([p.sku, p.barcode || '', p.name, p.category, p.unit, p.buyPrice, p.sellPrice, p.stock, ...whs.map((w) => stockAt(p, w.id)), p.minStock, p.stock * p.buyPrice]));
+      state.products.forEach((p) => rows.push([p.sku, p.barcode || '', p.name, p.category, p.unit, p.buyPrice, p.sellPrice, p.stock, ...whs.map((w) => stockAt(p, w.id)), p.minStock, p.stock * p.buyPrice, tiersOf(p).map((t) => t.min + '=' + t.price).join('; ')]));
       downloadFile('data-barang.csv', toCSV(rows), 'text/csv');
     };
     $('#rows').onclick = (e) => {
@@ -1019,11 +1041,41 @@
         <div class="full"><label>Barcode (opsional — untuk scanner di kasir)</label><input name="barcode" value="${esc(p.barcode || '')}" placeholder="scan atau ketik kode barcode kemasan"></div>
         <div class="full"><label>Kategori</label><input name="category" value="${esc(p.category)}" list="catList"><datalist id="catList">${cats.map((c) => `<option value="${esc(c)}">`).join('')}</datalist></div>
         <div><label>Harga Beli (modal)</label><input name="buyPrice" type="number" min="0" step="any" value="${p.buyPrice}"></div>
-        <div><label>Harga Jual</label><input name="sellPrice" type="number" min="0" step="any" value="${p.sellPrice}"></div>
+        <div><label>Harga Jual (eceran)</label><input name="sellPrice" type="number" min="0" step="any" value="${p.sellPrice}"></div>
+        <div class="full tier-box">
+          <div class="toolbar" style="margin-bottom:6px"><strong>Harga Grosir</strong><span class="muted" style="font-size:12px">harga otomatis turun saat jumlah beli mencapai batas</span><span class="spacer"></span><button type="button" class="btn btn-sm" id="addTier">+ Tingkat</button></div>
+          <div id="tiers"></div>
+          <div class="muted" style="font-size:12px" id="tierHint"></div>
+        </div>
         ${isNew ? `<div><label>Stok Awal</label><input name="stock" type="number" min="0" step="any" value="0"></div>${whSelect('warehouseId', defaultWh(), 'Gudang stok awal')}` : ''}
         <div><label>Stok Minimum (peringatan)</label><input name="minStock" type="number" min="0" step="any" value="${p.minStock}"></div>
         <div class="full form-actions"><button type="button" class="btn" data-close>Batal</button><button class="btn btn-primary">Simpan</button></div>
       </form>`, (root) => {
+      const box = $('#tiers', root);
+      const addTier = (min = '', price = '') => {
+        const row = document.createElement('div');
+        row.className = 'tier-row';
+        row.innerHTML = `<label>Beli ≥</label><input class="tmin" type="number" min="2" step="any" value="${min}" placeholder="mis. 10">
+          <label>${esc(p.unit || 'pcs')}, harga</label><input class="tprice" type="number" min="1" step="any" value="${price}" placeholder="Rp per ${esc(p.unit || 'pcs')}">
+          <span class="tsave muted"></span><button type="button" class="icon-btn trm" title="Hapus">✕</button>`;
+        box.appendChild(row);
+      };
+      const readTiers = () => $$('.tier-row', box).map((r) => ({ min: num($('.tmin', r).value), price: num($('.tprice', r).value) }))
+        .filter((t) => t.min || t.price).sort((a, b) => a.min - b.min);
+      const hint = () => {
+        const sell = num($('[name=sellPrice]', root).value), buy = num($('[name=buyPrice]', root).value);
+        $$('.tier-row', box).forEach((r) => {
+          const pr = num($('.tprice', r).value);
+          $('.tsave', r).innerHTML = pr && sell ? (pr < buy ? '<span class="text-red">di bawah modal</span>' : `hemat ${Math.round((1 - pr / sell) * 100)}%`) : '';
+        });
+        const t = readTiers();
+        $('#tierHint', root).textContent = t.length ? 'Contoh: beli ' + fmtNum(t[t.length - 1].min) + ' → ' + rupiah(t[t.length - 1].price * t[t.length - 1].min) + ' (eceran ' + rupiah(sell * t[t.length - 1].min) + ')' : 'Kosongkan jika tidak ada harga grosir.';
+      };
+      tiersOf(p).forEach((t) => addTier(t.min, t.price));
+      $('#addTier', root).onclick = () => { addTier(); hint(); $$('.tmin', box).pop().focus(); };
+      box.addEventListener('click', (e) => { if (e.target.closest('.trm')) { e.target.closest('.tier-row').remove(); hint(); } });
+      $('#f', root).addEventListener('input', hint);
+      hint();
       $('#f', root).onsubmit = (e) => {
         e.preventDefault();
         const fd = Object.fromEntries(new FormData(e.target));
@@ -1032,6 +1084,12 @@
         const barcode = (fd.barcode || '').trim();
         if (barcode && state.products.some((x) => x.barcode === barcode && x.id !== p.id)) return toast('Barcode sudah dipakai barang lain.', 'error');
         const data = { sku, barcode, name: fd.name.trim(), category: fd.category.trim(), unit: fd.unit.trim(), buyPrice: num(fd.buyPrice), sellPrice: num(fd.sellPrice), minStock: num(fd.minStock) };
+        const tiers = readTiers();
+        const bad = tierProblem(tiers, data.sellPrice);
+        if (bad) return toast(bad, 'error');
+        const below = tiers.find((t) => t.price < data.buyPrice);
+        if (below && !confirm(`Harga grosir ${rupiah(below.price)} (≥${fmtNum(below.min)}) di bawah harga modal ${rupiah(data.buyPrice)}. Tetap simpan?`)) return;
+        data.tiers = tiers;
         if (isNew) {
           const np = Object.assign({ id: uid(), stock: 0, stocks: {} }, data);
           const wh = fd.warehouseId || defaultWh();
@@ -1769,7 +1827,7 @@
         const tr = document.createElement('tr');
         tr.innerHTML = `<td><select class="pid" required><option value="">— pilih barang —</option>${productOptions}</select></td>
           <td><input class="qty" type="number" min="0.01" step="any" value="1" style="width:80px" required></td>
-          <td><input class="price" type="number" min="0" step="any" value="0" style="width:120px" required></td>
+          <td><input class="price" type="number" min="0" step="any" value="0" style="width:120px" required data-auto="1"><div class="tier-note"></div></td>
           <td class="num line">Rp 0</td>
           <td><button type="button" class="icon-btn rm" title="Hapus baris">✕</button></td>`;
         tbody.appendChild(tr);
@@ -1815,15 +1873,34 @@
       $('[name=dp]', root).addEventListener('input', togglePay);
       addRow();
       $('#addItem', root).onclick = () => { addRow(); recalc(); };
+      // Harga jual otomatis (eceran/grosir sesuai jumlah) selama belum diubah manual
+      const autoPrice = (tr) => {
+        const p = product($('.pid', tr).value);
+        const pr = $('.price', tr), note = $('.tier-note', tr);
+        if (!p) { note.textContent = ''; return; }
+        if (!isSale) { if (pr.dataset.auto === '1') pr.value = p.buyPrice; return; }
+        const qty = num($('.qty', tr).value);
+        if (pr.dataset.auto === '1') pr.value = priceFor(p, qty);
+        const nt = nextTier(p, qty);
+        note.innerHTML = pr.dataset.auto !== '1' ? (tiersOf(p).length ? `<a href="#" class="tier-reset">pakai harga otomatis</a>` : '')
+          : priceFor(p, qty) < p.sellPrice ? '<span class="text-green">harga grosir</span>' : nt ? `≥${fmtNum(nt.min)}: ${rupiah(nt.price)}` : '';
+      };
       tbody.addEventListener('change', (e) => {
-        if (e.target.classList.contains('pid')) {
-          const p = product(e.target.value);
-          const priceInput = $('.price', e.target.closest('tr'));
-          priceInput.value = p ? (isSale ? p.sellPrice : p.buyPrice) : 0;
-        }
+        if (e.target.classList.contains('pid')) { $('.price', e.target.closest('tr')).dataset.auto = '1'; autoPrice(e.target.closest('tr')); }
         recalc();
       });
-      tbody.addEventListener('input', recalc);
+      tbody.addEventListener('input', (e) => {
+        const tr = e.target.closest('tr');
+        if (e.target.classList.contains('price')) e.target.dataset.auto = '0';
+        if (tr) autoPrice(tr);
+        recalc();
+      });
+      tbody.addEventListener('click', (e) => {
+        if (!e.target.classList.contains('tier-reset')) return;
+        e.preventDefault();
+        const tr = e.target.closest('tr');
+        $('.price', tr).dataset.auto = '1'; autoPrice(tr); recalc();
+      });
       tbody.addEventListener('click', (e) => {
         if (e.target.classList.contains('rm')) {
           if ($$('tr', tbody).length > 1) e.target.closest('tr').remove();
@@ -1845,6 +1922,9 @@
           const cur = map.get(pid);
           if (cur && cur.price === price) cur.qty += qty;
           else map.set(cur ? pid + uid() : pid, { productId: pid, qty, price });
+          const pp = product(pid);
+          const it = map.get(pid) && map.get(pid).price === price ? map.get(pid) : [...map.values()].pop();
+          if (isSale && pp && $('.price', tr).dataset.auto === '1' && price < pp.sellPrice) it.listPrice = pp.sellPrice;
         });
         const items = [...map.values()];
         if (!items.length) return toast('Tambahkan minimal satu barang.', 'error');
@@ -1908,6 +1988,7 @@
     const items = o.items.map((i) => {
       const p = product(i.productId);
       const item = { productId: p.id, name: p.name, unit: p.unit, qty: i.qty, price: i.price };
+      if (isSale && i.listPrice > i.price) item.listPrice = i.listPrice;
       if (isSale) {
         item.cost = p.buyPrice; // HPP saat transaksi
         changeStock(p, wh, -i.qty);
@@ -2433,7 +2514,11 @@
     try { return Object.assign({ items: [], discount: '', party: '', method: 'Tunai', received: '' }, JSON.parse(localStorage.getItem(CART_KEY) || '{}')); }
     catch (e) { return { items: [], discount: '', party: '', method: 'Tunai', received: '' }; }
   }
-  const saveCart = () => localStorage.setItem(CART_KEY, JSON.stringify(pos));
+  /** Harga keranjang selalu mengikuti harga eceran/grosir sesuai jumlah. */
+  function repriceCart() {
+    pos.items.forEach((i) => { const p = product(i.productId); if (p) { i.price = priceFor(p, i.qty); i.listPrice = p.sellPrice; } });
+  }
+  const saveCart = () => { repriceCart(); localStorage.setItem(CART_KEY, JSON.stringify(pos)); };
   // ---- Transaksi ditahan: keranjang disimpan sementara, stoknya dipesan (tidak bisa dijual ke pembeli lain) ----
   const HELD_KEY = STORAGE_KEY + '-pos-held';
   let held = (() => { try { return JSON.parse(localStorage.getItem(HELD_KEY) || '[]'); } catch (e) { return []; } })();
@@ -2529,7 +2614,8 @@
     discount = Math.round(Math.max(0, Math.min(discount, subtotal)));
     const total = subtotal - discount;
     const received = pos.method === 'Tunai' ? num(pos.received) : total;
-    return { subtotal, discount, total, received, change: Math.max(0, received - total), count: pos.items.reduce((a, i) => a + i.qty, 0) };
+    const saved = round2(pos.items.reduce((a, i) => a + Math.max(0, (i.listPrice || i.price) - i.price) * i.qty, 0));
+    return { subtotal, discount, total, received, change: Math.max(0, received - total), count: pos.items.reduce((a, i) => a + i.qty, 0), saved };
   }
 
   const stockMsg = (p) => `Stok "${p.name}" tinggal ${fmtNum(available(p))} ${p.unit}` + (heldQty(p.id) ? ` (${fmtNum(heldQty(p.id))} dipesan transaksi ditahan).` : '.');
@@ -2538,7 +2624,7 @@
     const inCart = line ? line.qty : 0;
     if (inCart + qty > available(p)) return toast(stockMsg(p), 'error');
     if (line) line.qty += qty;
-    else pos.items.push({ productId: p.id, qty, price: p.sellPrice });
+    else pos.items.push({ productId: p.id, qty, price: priceFor(p, qty), listPrice: p.sellPrice });
     saveCart();
     return true;
   }
@@ -2601,7 +2687,7 @@
         return `<button class="pos-item ${left <= 0 ? 'out' : ''}" data-id="${p.id}" ${left <= 0 ? 'disabled' : ''}>
           ${inCart ? `<span class="pos-badge">${fmtNum(inCart)}</span>` : ''}
           <span class="pos-item-name">${esc(p.name)}</span>
-          <span class="pos-item-price">${rupiah(p.sellPrice)}</span>
+          <span class="pos-item-price">${rupiah(p.sellPrice)}</span>${tiersOf(p).length ? `<span class="pos-item-tier" title="${esc(tierText(p))}">grosir ≥${fmtNum(tiersOf(p)[0].min)}: ${rupiah(tiersOf(p)[0].price)}</span>` : ''}
           <span class="pos-item-stock ${stockAt(p, posWh()) <= p.minStock ? 'text-red' : ''}">${left <= 0 ? (stockAt(p, posWh()) - inCart > 0 ? 'Dipesan (ditahan)' : 'Habis') : 'Stok ' + fmtNum(left) + ' ' + esc(p.unit)}</span>
         </button>`;
       }).join('') : `<div class="empty" style="grid-column:1/-1">${state.products.length ? 'Barang tidak ditemukan.' : 'Belum ada barang. Tambahkan di menu Data Barang.'}</div>`;
@@ -2621,7 +2707,8 @@
       $('#posCart').innerHTML = pos.items.length ? pos.items.map((i, idx) => {
         const p = product(i.productId);
         return `<div class="cart-line" data-idx="${idx}">
-          <div class="cart-name"><strong>${esc(p ? p.name : '(dihapus)')}</strong><span class="muted">${rupiah(i.price)} / ${esc(p ? p.unit : '')}</span></div>
+          <div class="cart-name"><strong>${esc(p ? p.name : '(dihapus)')}</strong><span class="muted">${rupiah(i.price)} / ${esc(p ? p.unit : '')}</span>${i.listPrice > i.price ? `<span class="tier-ok">✓ grosir · normal <s>${rupiah(i.listPrice)}</s></span>` : ''}
+            ${p && nextTier(p, i.qty) ? `<span class="tier-tip">+${fmtNum(round2(nextTier(p, i.qty).min - i.qty))} lagi → ${rupiah(nextTier(p, i.qty).price)}/${esc(p.unit)}</span>` : ''}</div>
           <div class="cart-qty"><button class="qbtn" data-dec>−</button><input class="qinput" type="number" min="0" step="any" value="${i.qty}"><button class="qbtn" data-inc>+</button></div>
           <div class="cart-sub">${rupiah(i.qty * i.price)}</div>
           <button class="icon-btn" data-rm title="Hapus">✕</button>
@@ -2633,6 +2720,7 @@
       const ready = pos.items.length && (pos.method !== 'Tunai' || tt.received >= tt.total);
       $('#posBottom').innerHTML = `
         <div class="pos-row"><span>Subtotal (${fmtNum(tt.count)} item)</span><span>${rupiah(tt.subtotal)}</span></div>
+        ${tt.saved ? `<div class="pos-row text-green" style="font-size:12px"><span>Hemat harga grosir</span><span>${rupiah(tt.saved)}</span></div>` : ''}
         <div class="pos-row"><label for="posDisc" style="margin:0">Diskon <span class="muted">(Rp atau %)</span></label><input id="posDisc" value="${esc(pos.discount)}" placeholder="0" style="width:110px;text-align:right"></div>
         ${tt.discount ? `<div class="pos-row muted"><span></span><span>− ${rupiah(tt.discount)}</span></div>` : ''}
         <div class="pos-row pos-total"><span>TOTAL</span><span>${rupiah(tt.total)}</span></div>
@@ -2745,6 +2833,7 @@
   }
 
   /** HTML struk thermal. */
+  const savedOf = (inv) => round2(inv.items.reduce((a, i) => a + (i.listPrice > i.price ? (i.listPrice - i.price) * i.qty : 0), 0));
   function receiptHTML(inv, copy) {
     const s = state.settings;
     const w = Number(s.receiptWidth) === 80 ? 80 : 58;
@@ -2763,9 +2852,10 @@
       ${inv.party ? row('Pelanggan', esc(inv.party)) : ''}
       ${copy ? '<div class="r-center">*** SALINAN ***</div>' : ''}
       <div class="r-line"></div>
-      ${inv.items.map((i) => `<div class="r-item">${esc(i.name)}</div>${row(`&nbsp;&nbsp;${fmtNum(i.qty)} x ${n(i.price)}`, n(i.qty * i.price))}`).join('')}
+      ${inv.items.map((i) => `<div class="r-item">${esc(i.name)}</div>${row(`&nbsp;&nbsp;${fmtNum(i.qty)} x ${n(i.price)}${i.listPrice > i.price ? ' (grosir)' : ''}`, n(i.qty * i.price))}`).join('')}
       <div class="r-line"></div>
       ${row('Subtotal', n(inv.subtotal))}
+      ${savedOf(inv) ? row('Hemat grosir', n(savedOf(inv))) : ''}
       ${inv.discount ? row('Diskon', '-' + n(inv.discount)) : ''}
       ${row('TOTAL', n(inv.total), 'r-total')}
       ${inv.method === 'Tempo' ? row('Dibayar', n(paidOf(inv))) + row('Sisa (tempo)', n(remainingOf(inv))) + (inv.dueDate ? row('Jatuh tempo', fmtDate(inv.dueDate)) : '')
@@ -2781,8 +2871,8 @@
     const n = (v) => rupiah(v);
     const cash = inv.cash || {};
     return [`*${state.settings.name}*`, `${inv.no} · ${fmtDate(inv.date)}${inv.time ? ' ' + inv.time : ''}`, '',
-      ...inv.items.map((i) => `${i.name}\n  ${fmtNum(i.qty)} x ${n(i.price)} = ${n(i.qty * i.price)}`), '',
-      `Subtotal: ${n(inv.subtotal)}`, inv.discount ? `Diskon: -${n(inv.discount)}` : '', `*TOTAL: ${n(inv.total)}*`,
+      ...inv.items.map((i) => `${i.name}\n  ${fmtNum(i.qty)} x ${n(i.price)}${i.listPrice > i.price ? ' (grosir)' : ''} = ${n(i.qty * i.price)}`), '',
+      `Subtotal: ${n(inv.subtotal)}`, savedOf(inv) ? `Hemat grosir: ${n(savedOf(inv))}` : '', inv.discount ? `Diskon: -${n(inv.discount)}` : '', `*TOTAL: ${n(inv.total)}*`,
       `${inv.method}: ${n(cash.received || inv.total)}`, cash.change ? `Kembali: ${n(cash.change)}` : '', '',
       ...(state.settings.receiptFooter || '').split('\n')].filter((l, i, a) => l !== '' || a[i - 1] !== '').join('\n').trim();
   }
@@ -3823,6 +3913,11 @@
       state.products.push({ id: uid(), sku, name, category, unit, buyPrice, sellPrice, stock: 0, minStock }));
     ['8991001000011', '8991001000028', '8991001000035', '8991001000042', '8991001000059', '8991001000066', '8991001000073', '8991001000080']
       .forEach((b, i) => (state.products[i].barcode = b));
+    // contoh harga grosir
+    state.products[1].tiers = [{ min: 6, price: 35000 }, { min: 12, price: 34000 }];
+    state.products[2].tiers = [{ min: 10, price: 16000 }];
+    state.products[5].tiers = [{ min: 10, price: 3300 }, { min: 40, price: 3100 }];
+    state.products[6].tiers = [{ min: 12, price: 4500 }];
 
     const d = new Date();
     const dateAt = (monthsAgo, day) => {
@@ -3868,7 +3963,8 @@
         const p = state.products[idx];
         changeStock(p, 'toko', -qty);
         addMovement(p.id, 'out', qty, date, '', 'Penjualan' + (party ? ' ke ' + party : ''), 'toko');
-        return { productId: p.id, name: p.name, unit: p.unit, qty, price: p.sellPrice, cost: p.buyPrice };
+        const price = priceFor(p, qty);
+        return Object.assign({ productId: p.id, name: p.name, unit: p.unit, qty, price, cost: p.buyPrice }, price < p.sellPrice ? { listPrice: p.sellPrice } : {});
       });
       if (!its.length) return;
       const inv = makeInvoice('sale', date, party, its, Object.assign({ wh: 'toko' }, opts || {}));

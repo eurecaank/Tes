@@ -340,3 +340,15 @@ nav a[hidden], .nav-group[hidden] { display: none !important; }
 .shake { animation: shake .35s; }
 @keyframes shake { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-8px); } 75% { transform: translateX(8px); } }
 .recovery-code { font-family: ui-monospace, monospace; font-size: 30px; letter-spacing: .15em; text-align: center; background: #fef3c7; border: 2px dashed #f59e0b; border-radius: 12px; padding: 16px; margin: 12px 0; font-weight: 700; }
+
+/* Harga grosir */
+.tier-box { background: #f9fafb; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+.tier-row { display: flex; gap: 8px; align-items: center; margin-bottom: 6px; flex-wrap: wrap; }
+.tier-row label { margin: 0; white-space: nowrap; }
+.tier-row input { width: 110px; }
+.tier-row .tsave { font-size: 12px; min-width: 70px; }
+.pos-item-tier { display: block; font-size: 11px; color: #15803d; font-weight: 500; }
+.tier-tip { display: block; font-size: 11px; color: #b45309; }
+.tier-note { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.cart-name s { color: var(--muted); }
+.tier-ok { display: block; font-size: 11px; color: #15803d; }

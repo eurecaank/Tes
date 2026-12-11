@@ -9,6 +9,7 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 |---|---|
 | **Dashboard** | Saldo kas, penjualan & laba bulan ini, nilai persediaan, grafik arus kas 6 bulan, peringatan stok menipis |
 | **Data Barang** | Tambah/edit/hapus barang (SKU, kategori, satuan, harga beli/jual, margin, stok minimum), filter, export CSV |
+| **Harga Grosir** | Harga bertingkat per barang (mis. ≥10 pcs Rp 3.300, ≥40 pcs Rp 3.100). Harga otomatis menyesuaikan jumlah di kasir & form penjualan, saran "+X lagi dapat harga grosir", tanda grosir & total hemat di keranjang, struk, dan struk WhatsApp |
 | **Gudang** | Banyak gudang/toko/cabang: stok tiap barang dicatat per lokasi, nilai persediaan per gudang, matriks stok barang × gudang (klik angka untuk penyesuaian), gudang default & gudang kasir |
 | **Transfer Stok** | Pindahkan barang antar gudang dengan nomor otomatis (TRF-YYYYMM-0001), cek stok di gudang asal, isi otomatis barang yang menipis di tujuan, cetak surat jalan, batalkan transfer |
 | **Stok Opname** | Penghitungan fisik massal per gudang (semua barang atau per kategori), simpan draft & lanjutkan, input cepat dengan scan barcode (+1 per scan), filter belum dihitung/ada selisih, mode tanpa stok sistem, cetak lembar hitung & berita acara, selisih otomatis menyesuaikan stok dan masuk laba rugi |
@@ -56,6 +57,20 @@ Tanpa pengguna, aplikasi terbuka seperti biasa. Untuk mengaktifkan login:
 - Setelah 5 kali PIN salah, layar kunci menunggu 30 detik.
 
 > Catatan: login ini membatasi akses karyawan di perangkat bersama. Data tetap tersimpan di browser, sehingga orang yang paham teknis dan menguasai perangkat tetap bisa membuka datanya. Lakukan backup berkala.
+
+## Harga Grosir
+
+1. **Data Barang → Edit** → bagian **Harga Grosir** → **+ Tingkat**. Isi jumlah minimum dan harga per satuan, misalnya *Beli ≥ 10 pcs, harga 3.300*.
+   - Setiap tingkat harus lebih murah dari harga eceran dan dari tingkat sebelumnya.
+   - Aplikasi memperingatkan jika harga grosir di bawah harga modal.
+2. **Kasir**:
+   - Harga di keranjang otomatis berubah saat jumlah mencapai batas.
+   - Keranjang menampilkan saran seperti *+2 lagi → Rp 3.300/pcs* dan total **Hemat harga grosir**.
+   - Struk menandai baris grosir dan menampilkan total hemat.
+3. **Form Penjualan**:
+   - Harga terisi otomatis sesuai jumlah.
+   - Jika harga diubah manual, harga itu dipertahankan. Klik *pakai harga otomatis* untuk kembali ke harga eceran/grosir.
+4. Harga grosir berlaku untuk seluruh jumlah di baris itu (bukan hanya kelebihannya), dan dihitung per barang.
 
 ## Cara Pakai Gudang & Transfer Stok
 
