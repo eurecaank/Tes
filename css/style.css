@@ -375,3 +375,11 @@ label.inline { display: inline-flex; align-items: center; gap: 6px; margin: 0; f
 .plan-items span { background: var(--bg, #f3f4f6); padding: 3px 8px; border-radius: 6px; }
 .plan-table .qty-unit { justify-content: flex-start; align-items: center; }
 .plan-table .qty-unit span { color: var(--muted); }
+
+/* Analisis penjualan & laba */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.share { display: flex; align-items: center; gap: 8px; min-width: 120px; }
+.share-bar { flex: 1; height: 8px; background: var(--border); border-radius: 99px; overflow: hidden; }
+.share-bar span { display: block; height: 100%; background: var(--primary); border-radius: 99px; }
+.share small { width: 44px; text-align: right; color: var(--muted); }
+.ana-table tfoot td { border-top: 2px solid var(--border); }

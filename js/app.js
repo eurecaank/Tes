@@ -4214,8 +4214,62 @@
   // =========================================================
   // LAPORAN
   // =========================================================
+  // ---------- Analisis penjualan & laba (per barang / kategori / pelanggan / kasir) ----------
+  // Diskon faktur dibagi proporsional ke setiap baris, retur penjualan mengurangi pendapatan & (jika
+  // masuk stok lagi) HPP — sehingga totalnya sama persis dengan Laba Kotor di laporan laba rugi.
+  function salesLines(from, to) {
+    const inRange = (d) => (!from || d >= from) && (!to || d <= to);
+    const out = [];
+    state.sales.filter((s) => inRange(s.date)).forEach((s) => {
+      const sub = s.items.reduce((a, i) => a + i.qty * i.price, 0);
+      const f = sub > 0 ? s.total / sub : 0;
+      s.items.forEach((i) => out.push({ pid: i.productId, name: i.name, qty: bq(i), revenue: i.qty * i.price * f, cogs: i.qty * i.cost, party: s.party || '', by: s.by || '', invId: s.id, date: s.date }));
+    });
+    state.returns.filter((r) => r.kind === 'sale' && inRange(r.date)).forEach((r) => {
+      const sum = r.items.reduce((a, i) => a + i.qty * i.price, 0);
+      const f = sum > 0 ? r.total / sum : 0;
+      const inv = invoiceOf(r);
+      r.items.forEach((i) => out.push({ pid: i.productId, name: i.name, qty: -bq(i), revenue: -i.qty * i.price * f, cogs: r.restock ? -i.qty * i.cost : 0, party: r.party || '', by: (inv && inv.by) || '', date: r.date }));
+    });
+    return out;
+  }
+  const catOf = (pid) => ((product(pid) || {}).category || '').trim() || 'Tanpa kategori';
+
+  function salesAnalysis(from, to, by) {
+    const keyOf = { item: (l) => l.pid, cat: (l) => catOf(l.pid), party: (l) => l.party || 'Umum', user: (l) => l.by || '(tanpa nama)' }[by];
+    const g = new Map();
+    salesLines(from, to).forEach((l) => {
+      const k = keyOf(l);
+      const x = g.get(k) || { key: k, qty: 0, revenue: 0, cogs: 0, invs: new Set(), items: new Set(), last: '' };
+      x.qty += l.qty; x.revenue += l.revenue; x.cogs += l.cogs;
+      if (l.invId) x.invs.add(l.invId);
+      x.items.add(l.pid);
+      if (l.date > x.last) x.last = l.date;
+      if (by === 'item') x.name = (product(l.pid) || l).name;
+      g.set(k, x);
+    });
+    return [...g.values()].map((x) => {
+      const revenue = round2(x.revenue), cogs = round2(x.cogs);
+      const p = by === 'item' ? product(x.key) : null;
+      return { key: x.key, name: by === 'item' ? x.name : x.key, p, qty: round2(x.qty), revenue, cogs, profit: round2(revenue - cogs),
+        margin: revenue > 0 ? (revenue - cogs) / revenue : null, count: x.invs.size, items: x.items.size, last: x.last };
+    }).filter((x) => x.qty !== 0 || x.revenue !== 0 || x.cogs !== 0);
+  }
+
+  /** Barang yang masih ada stoknya tetapi tidak terjual pada periode. */
+  function deadStock(from, to) {
+    const sold = new Set(salesLines(from, to).filter((l) => l.qty > 0).map((l) => l.pid));
+    const lastSale = {};
+    state.sales.forEach((s) => s.items.forEach((i) => { if (!lastSale[i.productId] || s.date > lastSale[i.productId]) lastSale[i.productId] = s.date; }));
+    return state.products.filter((p) => p.stock > 0 && !sold.has(p.id))
+      .map((p) => ({ p, value: round2(p.stock * p.buyPrice), last: lastSale[p.id] || '' }))
+      .sort((a, b) => b.value - a.value);
+  }
+  const fmtPct = (v) => (v === null ? '—' : (v * 100).toLocaleString('id-ID', { maximumFractionDigits: 1 }) + '%');
+
   function renderReports(el) {
     const m = monthKey(today());
+    const ana = { tab: 'item', sort: 'profit', q: '', cat: '', all: false };
     el.innerHTML = `
       <div class="toolbar">
         <label style="margin:0">Periode</label>
@@ -4238,22 +4292,107 @@
       draw();
     };
 
+    const drawAna = (from, to, pl, refocus) => {
+      const card = $('#anaCard');
+      if (!card) return;
+      const P = can('profit');
+      const tabs = [['item', 'Per Barang'], ['cat', 'Per Kategori'], ['party', 'Per Pelanggan']]
+        .concat(state.sales.some((s) => s.by) ? [['user', 'Per Kasir']] : []).concat([['dead', 'Tidak Laku']]);
+      if (!tabs.some((t) => t[0] === ana.tab)) ana.tab = 'item';
+      const q = ana.q.trim().toLowerCase();
+      const match = (t) => !q || t.toLowerCase().includes(q);
+      const LIMIT = 20;
+      let table = '', foot = '', csv = [], count = 0, note = '';
+      const bar = (v, max) => `<div class="share"><div class="share-bar"><span style="width:${max > 0 ? Math.max(0, Math.min(100, (v / max) * 100)) : 0}%"></span></div><small>${max > 0 ? fmtPct(v / max) : '—'}</small></div>`;
+      const money = (v, cls) => `<td class="num ${cls || (v < 0 ? 'text-red' : '')}">${rupiah(v)}</td>`;
+
+      if (ana.tab === 'dead') {
+        const list = deadStock(from, to).filter((x) => match(x.p.name + ' ' + x.p.sku + ' ' + (x.p.category || '')));
+        count = list.length;
+        const shown = ana.all ? list : list.slice(0, LIMIT);
+        const total = round2(list.reduce((a, x) => a + x.value, 0));
+        table = `<thead><tr><th>#</th><th>Barang</th><th class="num">Stok</th>${P ? '<th class="num">Nilai Stok (modal)</th>' : ''}<th>Terakhir Terjual</th></tr></thead>
+          <tbody>${shown.length ? shown.map((x, k) => `<tr><td>${k + 1}</td><td style="white-space:normal"><strong>${esc(x.p.name)}</strong><br><span class="muted" style="font-size:12px">${esc(x.p.sku)} · ${esc(catOf(x.p.id))}</span></td>
+            <td class="num">${fmtNum(x.p.stock)} ${esc(x.p.unit)}${unitsOf(x.p).length ? `<br><span class="muted" style="font-size:12px">${esc(fmtUnits(x.p, x.p.stock))}</span>` : ''}</td>
+            ${P ? `<td class="num">${rupiah(x.value)}</td>` : ''}
+            <td>${x.last ? `${fmtDate(x.last)} <span class="muted">(${fmtNum(daysBetween(x.last, today()))} hari lalu)</span>` : '<span class="badge badge-red">Belum pernah terjual</span>'}</td></tr>`).join('')
+            : `<tr><td colspan="5" class="empty">${q ? 'Tidak ada yang cocok.' : 'Semua barang yang punya stok terjual pada periode ini 👍'}</td></tr>`}</tbody>`;
+        if (list.length && P) foot = `<tfoot><tr><td colspan="3"><strong>Total ${fmtNum(list.length)} barang</strong></td><td class="num"><strong>${rupiah(total)}</strong></td><td></td></tr></tfoot>`;
+        note = 'Barang yang masih ada stoknya tetapi tidak terjual sama sekali pada periode ini — modal yang tertahan. Pertimbangkan promo, bundling, atau retur ke pemasok.';
+        csv = [['SKU', 'Barang', 'Kategori', 'Stok', 'Satuan', 'Nilai Stok', 'Terakhir Terjual'], ...list.map((x) => [x.p.sku, x.p.name, catOf(x.p.id), x.p.stock, x.p.unit, x.value, x.last])];
+      } else {
+        const all = salesAnalysis(from, to, ana.tab);
+        let list = all.filter((x) => (ana.tab !== 'item' || !ana.cat || catOf(x.key) === ana.cat)
+          && match(x.name + (x.p ? ' ' + x.p.sku + ' ' + (x.p.category || '') : '')));
+        const filtered = list.length !== all.length;
+        const key = !P && ['profit', 'margin'].includes(ana.sort) ? 'revenue' : ana.sort;
+        list.sort((a, b) => key === 'name' ? a.name.localeCompare(b.name)
+          : key === 'margin' ? (b.margin ?? -1e9) - (a.margin ?? -1e9)
+          : key === 'qty' ? (ana.tab === 'item' ? b.qty - a.qty : b.count - a.count)
+          : b[key] - a[key]);
+        count = list.length;
+        const sum = (f) => round2(list.reduce((a, x) => a + x[f], 0));
+        const T = { revenue: sum('revenue'), cogs: sum('cogs'), profit: sum('profit') };
+        const shareKey = P ? 'profit' : 'revenue';
+        const shareMax = list.reduce((a, x) => a + Math.max(0, x[shareKey]), 0);
+        const shown = ana.all ? list : list.slice(0, LIMIT);
+        const first = { item: 'Barang', cat: 'Kategori', party: 'Pelanggan', user: 'Kasir' }[ana.tab];
+        const isItem = ana.tab === 'item', isCat = ana.tab === 'cat', isPeople = !isItem && !isCat;
+        const cols = 2 + (isItem ? 2 : isCat ? 2 : 2) + 1 + (P ? 3 : 0) + 1;
+        table = `<thead><tr><th>#</th><th>${first}</th>
+            ${isItem ? '<th class="num">Terjual</th><th class="num">Transaksi</th>' : isCat ? '<th class="num">Jenis Barang</th><th class="num">Transaksi</th>' : '<th class="num">Transaksi</th><th class="num">Rata-rata / Transaksi</th>'}
+            <th class="num">Pendapatan</th>${P ? '<th class="num">HPP</th><th class="num">Laba Kotor</th><th class="num">Margin</th>' : ''}<th>Porsi ${P ? 'Laba' : 'Pendapatan'}</th></tr></thead>
+          <tbody>${shown.length ? shown.map((x, k) => `<tr>
+            <td>${k + 1}</td>
+            <td style="white-space:normal">${isItem ? `<strong>${esc(x.name)}</strong>${P && x.profit < 0 ? ' <span class="badge badge-red">rugi</span>' : ''}<br><span class="muted" style="font-size:12px">${x.p ? esc(x.p.sku) + ' · ' : ''}${esc(catOf(x.key))}</span>`
+              : isCat ? `<a href="#" data-cat="${esc(x.key)}" title="Lihat barang di kategori ini"><strong>${esc(x.name)}</strong></a>`
+              : `<strong>${esc(x.name)}</strong><br><span class="muted" style="font-size:12px">terakhir ${fmtDate(x.last)}</span>`}</td>
+            ${isItem ? `<td class="num">${fmtNum(x.qty)} ${esc(x.p ? x.p.unit : '')}${x.p && unitsOf(x.p).length && x.qty > 0 ? `<br><span class="muted" style="font-size:12px">${esc(fmtUnits(x.p, x.qty))}</span>` : ''}</td><td class="num">${fmtNum(x.count)}</td>`
+              : isCat ? `<td class="num">${fmtNum(x.items)}</td><td class="num">${fmtNum(x.count)}</td>`
+              : `<td class="num">${fmtNum(x.count)}</td><td class="num">${rupiah(x.count ? round2(x.revenue / x.count) : 0)}</td>`}
+            ${money(x.revenue, ' ')}${P ? money(-x.cogs, 'muted') + money(x.profit) + `<td class="num ${x.margin !== null && x.margin < 0 ? 'text-red' : ''}">${fmtPct(x.margin)}</td>` : ''}
+            <td>${bar(Math.max(0, x[shareKey]), shareMax)}</td></tr>`).join('')
+            : `<tr><td colspan="${cols}" class="empty">${q || ana.cat ? 'Tidak ada yang cocok.' : 'Belum ada penjualan pada periode ini.'}</td></tr>`}</tbody>`;
+        if (list.length) foot = `<tfoot><tr><td colspan="4"><strong>Total${filtered ? ' (hasil filter)' : ''} · ${fmtNum(list.length)} ${first.toLowerCase()}</strong></td>
+          <td class="num"><strong>${rupiah(T.revenue)}</strong></td>${P ? `<td class="num muted">${rupiah(-T.cogs)}</td><td class="num"><strong class="${T.profit < 0 ? 'text-red' : ''}">${rupiah(T.profit)}</strong></td><td class="num">${fmtPct(T.revenue > 0 ? T.profit / T.revenue : null)}</td>` : ''}<td></td></tr></tfoot>`;
+        note = 'Pendapatan sudah dipotong diskon faktur (dibagi rata sesuai nilai baris) dan retur penjualan. HPP memakai harga modal rata-rata saat barang terjual.'
+          + (!filtered && P ? ` Total sama dengan Laba Kotor di laporan laba rugi (${rupiah(pl.gross)}).` : '');
+        csv = [[first, ...(isItem ? ['SKU', 'Kategori', 'Terjual', 'Satuan'] : isCat ? ['Jenis Barang'] : []), 'Transaksi', 'Pendapatan', ...(P ? ['HPP', 'Laba Kotor', 'Margin %'] : [])],
+          ...list.map((x) => [x.name, ...(isItem ? [x.p ? x.p.sku : '', catOf(x.key), x.qty, x.p ? x.p.unit : ''] : isCat ? [x.items] : []), x.count, round2(x.revenue), ...(P ? [x.cogs, x.profit, x.margin === null ? '' : round2(x.margin * 100)] : [])])];
+      }
+
+      card.innerHTML = `
+        <div class="toolbar"><h3 style="margin:0">Analisis Penjualan &amp; Laba</h3><span class="spacer"></span>
+          <input id="anaQ" placeholder="Cari…" value="${esc(ana.q)}" style="width:180px">
+          ${ana.tab !== 'dead' ? `<select id="anaSort">${[['profit', 'Urut: Laba terbesar'], ['revenue', 'Urut: Pendapatan terbesar'], ['margin', 'Urut: Margin tertinggi'], ['qty', ana.tab === 'item' ? 'Urut: Paling banyak terjual' : 'Urut: Transaksi terbanyak'], ['name', 'Urut: Nama']]
+            .filter((o) => P || !['profit', 'margin'].includes(o[0])).map((o) => `<option value="${o[0]}" ${o[0] === ana.sort ? 'selected' : ''}>${o[1]}</option>`).join('')}</select>` : ''}
+          <button class="btn btn-sm" id="anaCsv">⬇ CSV</button></div>
+        <div class="chips" style="margin:4px 0 10px">${tabs.map((t) => `<button class="chip ${t[0] === ana.tab ? 'active' : ''}" data-tab="${t[0]}">${t[1]}</button>`).join('')}
+          ${ana.tab === 'item' && ana.cat ? `<button class="chip" id="anaClearCat" title="Hapus filter kategori">Kategori: ${esc(ana.cat)} ✕</button>` : ''}</div>
+        <div class="table-wrap"><table class="ana-table">${table}${foot}</table></div>
+        ${count > LIMIT ? `<div class="mt"><button class="btn btn-sm" id="anaAll">${ana.all ? 'Tampilkan ' + LIMIT + ' teratas' : 'Tampilkan semua (' + fmtNum(count) + ')'}</button></div>` : ''}
+        <p class="muted" style="font-size:12px">${note}</p>`;
+
+      const again = (rf) => drawAna(from, to, pl, rf);
+      card.onclick = (e) => {
+        const t = e.target.closest('[data-tab],[data-cat],#anaAll,#anaClearCat,#anaCsv');
+        if (!t) return;
+        e.preventDefault();
+        if (t.dataset.tab) { ana.tab = t.dataset.tab; ana.all = false; ana.q = ''; if (t.dataset.tab !== 'item') ana.cat = ''; return again(); }
+        if (t.dataset.cat !== undefined) { ana.tab = 'item'; ana.cat = t.dataset.cat; ana.all = false; ana.q = ''; return again(); }
+        if (t.id === 'anaClearCat') { ana.cat = ''; return again(); }
+        if (t.id === 'anaAll') { ana.all = !ana.all; return again(); }
+        if (t.id === 'anaCsv') downloadFile('analisis-' + { item: 'barang', cat: 'kategori', party: 'pelanggan', user: 'kasir', dead: 'tidak-laku' }[ana.tab] + '-' + (from || 'awal') + '_' + (to || today()) + '.csv', toCSV(csv), 'text/csv');
+      };
+      $('#anaQ', card).oninput = (e) => { ana.q = e.target.value; again(true); };
+      if ($('#anaSort', card)) $('#anaSort', card).onchange = (e) => { ana.sort = e.target.value; again(); };
+      if (refocus) { const i = $('#anaQ', card); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
+    };
+
     const draw = () => {
       const from = $('#from').value, to = $('#to').value;
       const pl = profitLoss(from, to);
       const inRange = (d) => (!from || d >= from) && (!to || d <= to);
-
-      // Barang terlaris
-      const best = {};
-      state.sales.filter((s) => inRange(s.date)).forEach((s) => s.items.forEach((i) => {
-        const b = best[i.productId] || (best[i.productId] = { name: i.name, unit: (product(i.productId) || i).unit, qty: 0, revenue: 0, profit: 0 });
-        b.qty += bq(i); b.revenue += i.qty * i.price; b.profit += i.qty * (i.price - i.cost);
-      }));
-      state.returns.filter((r) => r.kind === 'sale' && inRange(r.date)).forEach((r) => r.items.forEach((i) => {
-        const b = best[i.productId] || (best[i.productId] = { name: i.name, unit: (product(i.productId) || i).unit, qty: 0, revenue: 0, profit: 0 });
-        b.qty -= bq(i); b.revenue -= i.qty * i.price; b.profit -= i.qty * i.price - (r.restock ? i.qty * i.cost : 0);
-      }));
-      const bestList = Object.values(best).filter((b) => b.qty > 0).sort((a, b) => b.revenue - a.revenue).slice(0, 10);
 
       const row = (label, val, cls = '') => `<div class="report-row ${cls}"><span>${label}</span><span>${rupiah(val)}</span></div>`;
 
@@ -4287,13 +4426,8 @@
           ${row('<strong>Kekayaan Bersih (Ekuitas)</strong>', balance() + outstanding('receivable') + inventoryValue() - outstanding('payable'), 'total')}
         </div>
 
-        <div class="card" style="grid-column:1/-1">
-          <h3>Barang Terlaris</h3>
-          <div class="table-wrap"><table>
-            <thead><tr><th>#</th><th>Barang</th><th class="num">Terjual</th><th class="num">Pendapatan</th><th class="num">Laba Kotor</th></tr></thead>
-            <tbody>${bestList.length ? bestList.map((b, i) => `<tr><td>${i + 1}</td><td>${esc(b.name)}</td><td class="num">${fmtNum(b.qty)} ${esc(b.unit)}</td><td class="num">${rupiah(b.revenue)}</td><td class="num">${rupiah(b.profit)}</td></tr>`).join('') : '<tr><td colspan="5" class="empty">Belum ada penjualan pada periode ini.</td></tr>'}</tbody>
-          </table></div>
-        </div>`;
+        <div class="card" style="grid-column:1/-1" id="anaCard"></div>`;
+      drawAna(from, to, pl);
 
       $('#plCsv').onclick = () => {
         const rows = [['Laporan Laba Rugi', (from || 'awal') + ' s/d ' + (to || 'sekarang')], ['Penjualan', pl.grossSales], ['Retur Penjualan', -pl.salesReturns], ['Pendapatan Penjualan Bersih', pl.revenue], ['HPP', -pl.cogs], ['Laba Kotor', pl.gross]];
