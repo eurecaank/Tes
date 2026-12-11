@@ -47,6 +47,8 @@
       logo: '', // gambar (data URL) untuk kop faktur, surat & sidebar
       signImage: '', // gambar tanda tangan / cap untuk surat tagihan
       receiptWidth: 58, // lebar kertas struk thermal (mm): 58 atau 80
+      planDays: 30, // acuan rata-rata penjualan untuk rencana belanja (hari)
+      planCover: 14, // stok diharapkan cukup untuk N hari
       receiptFooter: 'Terima kasih atas kunjungan Anda\nBarang yang sudah dibeli tidak dapat ditukar',
       receiptLogo: true,
       autoPrintReceipt: false,
@@ -437,8 +439,10 @@
   const fmtPhone = (p) => (p ? '+' + p : '');
   const waUrl = (phone, text) => 'https://wa.me/' + phone + '?text=' + encodeURIComponent(text);
   function openWa(phone, text) {
-    const w = window.open(waUrl(phone, text), '_blank', 'noopener');
-    if (!w) location.href = waUrl(phone, text); // jika pop-up diblokir
+    // tanpa 'noopener' di fitur: dengan itu window.open selalu mengembalikan null
+    const w = window.open(waUrl(phone, text), '_blank');
+    if (w) w.opener = null;
+    else location.href = waUrl(phone, text); // jika pop-up diblokir
   }
 
   function dueText(d) {
@@ -513,13 +517,13 @@
     owner: { label: 'Pemilik', pages: '*', perms: ['delete', 'profit', 'allRecap', 'users', 'system'] },
     admin: { label: 'Admin', pages: '*', perms: ['delete', 'profit', 'allRecap'] },
     kasir: { label: 'Kasir', pages: ['kasir', 'penjualan', 'retur', 'piutang'], perms: [] },
-    gudang: { label: 'Staf Gudang', pages: ['produk', 'gudang', 'transfer', 'opname', 'stok', 'pembelian', 'retur'], perms: [] },
+    gudang: { label: 'Staf Gudang', pages: ['produk', 'gudang', 'transfer', 'opname', 'stok', 'belanja', 'pembelian', 'retur'], perms: [] },
   };
   const ROLE_DESC = {
     owner: 'Semua menu, kelola pengguna, backup & reset',
     admin: 'Semua menu & pengaturan, kecuali kelola pengguna dan backup/reset',
     kasir: 'Kasir, penjualan, retur, terima pembayaran piutang. Tanpa laba & hapus data',
-    gudang: 'Barang, gudang, transfer, opname, mutasi, pembelian, retur. Tanpa hapus data',
+    gudang: 'Barang, gudang, transfer, opname, mutasi, rencana belanja, pembelian, retur. Tanpa hapus data',
   };
   const activeUsers = () => state.users.filter((u) => u.active !== false);
   const usersOn = () => activeUsers().some((u) => u.role === 'owner');
@@ -835,6 +839,7 @@
     dashboard: { title: 'Dashboard', render: renderDashboard },
     produk: { title: 'Data Barang', render: renderProducts },
     stok: { title: 'Mutasi Stok', render: renderStock },
+    belanja: { title: 'Rencana Belanja', render: renderPlan },
     opname: { title: 'Stok Opname', render: renderOpnames },
     gudang: { title: 'Gudang & Lokasi Stok', render: renderWarehouses },
     transfer: { title: 'Transfer Stok', render: renderTransfers },
@@ -882,6 +887,7 @@
     const lateCount = (kind) => openDocs(kind).filter((x) => x.d.dueDate && x.d.dueDate < today()).length || '';
     $('#cntRec').textContent = lateCount('receivable');
     $('#cntPay').textContent = lateCount('payable');
+    $('#cntLow').textContent = lowStock().length || '';
   }
 
   // =========================================================
@@ -945,7 +951,7 @@
         </div>
 
         <div class="card">
-          <h3>⚠️ Stok Menipis (${low.length})</h3>
+          <div class="toolbar"><h3 style="margin:0">⚠️ Stok Menipis (${low.length})</h3><span class="spacer"></span>${canPage('belanja') ? '<a class="btn btn-sm" href="#belanja">🛍️ Rencana Belanja</a>' : ''}</div>
           <div class="table-wrap">
             <table>
               <thead><tr><th>Barang</th><th class="num">Stok</th><th class="num">Minimum</th></tr></thead>
@@ -1723,6 +1729,254 @@
   // =========================================================
   // MUTASI STOK
   // =========================================================
+  // =========================================================
+  // RENCANA BELANJA — usulan pembelian ulang dari stok minimum & kecepatan jual
+  // =========================================================
+  // Kebutuhan (satuan dasar) = stok minimum + rata-rata jual/hari × hari persediaan − stok sekarang.
+  // Tanpa penjualan pada periode acuan: isi hingga 2× stok minimum (sama dengan saran transfer stok).
+  // Perubahan qty/satuan/centang disimpan sementara selama kebutuhan barang tidak berubah.
+  const planEdits = {};
+  let planWh = '';
+  let planAll = false;
+
+  /** Rata-rata penjualan bersih (dikurangi retur) per hari, satuan dasar, dalam `days` hari terakhir. */
+  function salesVelocity(days, wh) {
+    const from = addDays(today(), -(days - 1)), to = today();
+    const v = {};
+    state.sales.forEach((s) => {
+      if (s.date < from || s.date > to || (wh && s.warehouseId !== wh)) return;
+      s.items.forEach((i) => (v[i.productId] = (v[i.productId] || 0) + bq(i)));
+    });
+    state.returns.forEach((r) => {
+      if (r.kind !== 'sale' || r.date < from || r.date > to || (wh && r.warehouseId !== wh)) return;
+      r.items.forEach((i) => (v[i.productId] = (v[i.productId] || 0) - bq(i)));
+    });
+    Object.keys(v).forEach((k) => (v[k] = Math.max(0, v[k]) / days));
+    return v;
+  }
+
+  /** Pemasok & harga beli terakhir tiap barang (per satuan), dari faktur pembelian terbaru. */
+  function lastBuys() {
+    const out = {};
+    [...state.purchases].sort((a, b) => (a.date + a.no).localeCompare(b.date + b.no)).forEach((inv) => inv.items.forEach((i) => {
+      const o = out[i.productId] || (out[i.productId] = { party: '', price: {} });
+      if (inv.party) o.party = inv.party;
+      o.price[i.unit || ''] = i.price;
+    }));
+    return out;
+  }
+  const supplierOf = (p, lb) => p.supplier || (lb[p.id] || {}).party || '';
+
+  function restockPlan(wh, all) {
+    const days = state.settings.planDays, cover = state.settings.planCover;
+    const vel = salesVelocity(days, wh);
+    const lb = lastBuys();
+    return state.products.map((p) => {
+      const stock = stockAt(p, wh);
+      const min = p.minStock || 0;
+      const avg = vel[p.id] || 0;
+      const target = avg > 0 ? min + avg * cover : min * 2;
+      const need = Math.ceil(round2(target - stock));
+      const daysLeft = avg > 0 ? Math.max(0, stock) / avg : null;
+      const urgent = stock <= min, soon = daysLeft !== null && daysLeft < cover;
+      if (need <= 0 || !(urgent || soon || all)) return null;
+      // satuan beli: satuan terbesar yang isinya tidak jauh melebihi kebutuhan
+      const big = unitsOf(p).slice().sort((a, b) => b.factor - a.factor).find((u) => u.factor <= need * 1.5);
+      let unit = big ? big.name : p.unit;
+      const e = planEdits[p.id];
+      const edited = e && e.need === need ? e : null;
+      if (edited && edited.unit) unit = unitDef(p, edited.unit).name;
+      const u = unitDef(p, unit);
+      const qty = edited && edited.qty > 0 ? edited.qty : Math.ceil(round2(need / u.factor));
+      const last = (lb[p.id] || {}).price || {};
+      const price = last[u.factor > 1 ? u.name : p.unit] ?? last[''] ?? round2(p.buyPrice * u.factor);
+      return { p, stock, min, avg, need, daysLeft, urgent, unit: u.name, factor: u.factor, qty, price, cost: round2(qty * price),
+        supplier: supplierOf(p, lb), on: !(edited && edited.off) };
+    }).filter(Boolean).sort((a, b) => (b.urgent - a.urgent) || ((a.daysLeft ?? 1e9) - (b.daysLeft ?? 1e9)) || a.p.name.localeCompare(b.p.name));
+  }
+
+  /** Kelompokkan baris tercentang per pemasok. */
+  function planGroups(rows) {
+    const g = new Map();
+    rows.filter((r) => r.on && r.qty > 0).forEach((r) => {
+      const k = r.supplier.trim().toLowerCase();
+      if (!g.has(k)) g.set(k, { supplier: r.supplier.trim(), rows: [] });
+      g.get(k).rows.push(r);
+    });
+    return [...g.values()].map((x) => Object.assign(x, { total: round2(x.rows.reduce((a, r) => a + r.cost, 0)) }))
+      .sort((a, b) => (!a.supplier - !b.supplier) || a.supplier.localeCompare(b.supplier));
+  }
+
+  const planQtyText = (r) => `${fmtNum(r.qty)} ${r.unit}${r.factor > 1 ? ` (${fmtNum(r.qty * r.factor)} ${r.p.unit})` : ''}`;
+
+  function planWaText(g) {
+    const s = state.settings;
+    return [
+      `Halo ${g.supplier || 'Bapak/Ibu'},`,
+      `kami dari *${s.name}* ingin memesan barang berikut:`,
+      '',
+      ...g.rows.map((r, k) => `${k + 1}. ${r.p.name} — *${fmtNum(r.qty)} ${r.unit}*`),
+      '',
+      planWh && multiWh() ? `Dikirim ke: ${whName(planWh)}${warehouse(planWh)?.address ? ', ' + warehouse(planWh).address : ''}` : (s.address ? 'Dikirim ke: ' + s.address : ''),
+      'Mohon info ketersediaan, total harga & perkiraan waktu kirim. Terima kasih 🙏',
+    ].filter((x, i, a) => x !== '' || a[i - 1] !== '').join('\n');
+  }
+
+  function printPlan(g) {
+    const s = state.settings;
+    printHTML(`<div class="print-area">
+      <div style="display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap;align-items:center">
+        <div style="display:flex;gap:12px;align-items:center">${s.logo ? `<img src="${s.logo}" alt="" class="inv-logo">` : ''}
+          <div><strong style="font-size:18px">${esc(s.name)}</strong><br><span class="muted">${esc(s.address)}${s.phone ? ' · ' + esc(s.phone) : ''}</span></div></div>
+        <div style="text-align:right"><strong>DAFTAR PESANAN BARANG</strong><br>${fmtDate(today())}</div>
+      </div>
+      <p>Kepada: <strong>${esc(g.supplier || '—')}</strong>${planWh && multiWh() ? ` · Dikirim ke: <strong>${esc(whName(planWh))}</strong>` : ''}</p>
+      <table class="op-sheet"><thead><tr><th>No</th><th>SKU</th><th>Barang</th><th class="num">Jumlah</th><th>Satuan</th><th class="num">Perkiraan Harga</th><th class="num">Subtotal</th></tr></thead>
+      <tbody>${g.rows.map((r, k) => `<tr><td>${k + 1}</td><td>${esc(r.p.sku)}</td><td>${esc(r.p.name)}</td><td class="num">${fmtNum(r.qty)}</td><td>${esc(r.unit)}${r.factor > 1 ? ` (isi ${fmtNum(r.factor)})` : ''}</td><td class="num">${rupiah(r.price)}</td><td class="num">${rupiah(r.cost)}</td></tr>`).join('')}</tbody>
+      <tfoot><tr><td colspan="6" class="num"><strong>Perkiraan total</strong></td><td class="num"><strong>${rupiah(g.total)}</strong></td></tr></tfoot></table>
+      <p class="muted" style="font-size:12px">Harga adalah perkiraan dari pembelian terakhir; harga final mengikuti faktur pemasok.</p>
+      ${opSigns(['Dipesan oleh', 'Disetujui'])}</div>`);
+  }
+
+  /** Kirim pesanan ke pemasok lewat WhatsApp; nomor pemasok disimpan untuk berikutnya. */
+  function planWaModal(g) {
+    openModal('Pesan ke ' + (g.supplier || 'pemasok') + ' via WhatsApp', `
+      <form id="f">
+        <div class="form-grid">
+          <div class="full"><label>No. WhatsApp pemasok</label><input name="phone" type="tel" value="${esc(phoneOf(g.supplier) ? '0' + phoneOf(g.supplier).slice(2) : '')}" placeholder="08xx… (kosongkan untuk memilih kontak di WhatsApp)"></div>
+          <div class="full"><label>Isi pesan</label><textarea name="text" rows="${Math.min(16, g.rows.length + 7)}">${esc(planWaText(g))}</textarea></div>
+        </div>
+        ${g.supplier ? '<p class="muted" style="font-size:13px">Nomor akan disimpan untuk pemasok ini.</p>' : ''}
+        <div class="form-actions"><button type="button" class="btn" data-close>Batal</button><button class="btn btn-wa">📱 Buka WhatsApp</button></div>
+      </form>`, (root) => {
+      $('#f', root).onsubmit = (e) => {
+        e.preventDefault();
+        const fd = Object.fromEntries(new FormData(e.target));
+        const ph = normPhone(fd.phone);
+        if (fd.phone.trim() && !validPhone(ph)) return toast('Nomor WhatsApp tidak valid.', 'error');
+        if (ph && g.supplier) { setPhone(g.supplier, ph); save(); }
+        closeModal();
+        openWa(ph, fd.text); // tanpa nomor: pilih kontak di WhatsApp
+        logAct('Kirim pesanan WA ke ' + (g.supplier || 'pemasok') + ' (' + g.rows.length + ' barang)');
+        render();
+      };
+    });
+  }
+
+  function renderPlan(el) {
+    const s = state.settings;
+    if (planWh && !warehouse(planWh)) planWh = '';
+    el.innerHTML = `
+      <div class="card plan-head">
+        <div class="toolbar" style="margin:0">
+          <label class="inline">Acuan penjualan <select id="plDays">${[7, 14, 30, 60, 90].map((d) => `<option value="${d}" ${d === s.planDays ? 'selected' : ''}>${d} hari terakhir</option>`).join('')}</select></label>
+          <label class="inline">Stok cukup untuk <input id="plCover" type="number" min="1" max="365" value="${s.planCover}" style="width:70px"> hari</label>
+          ${multiWh() ? `<label class="inline">Gudang <select id="plWh"><option value="">Semua gudang</option>${warehouses().map((w) => `<option value="${w.id}" ${w.id === planWh ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select></label>` : ''}
+          <label class="inline"><input type="checkbox" id="plAll" ${planAll ? 'checked' : ''}> Tampilkan juga yang belum mendesak</label>
+          <span class="spacer"></span>
+          <button class="btn btn-sm" id="plReset" title="Buang perubahan jumlah/satuan/centang">↺ Hitung ulang</button>
+          <button class="btn btn-sm" id="plCsv">⬇ Export</button>
+        </div>
+        <p class="muted" style="font-size:13px;margin:8px 0 0">Usulan = stok minimum + rata-rata terjual per hari × ${s.planCover} hari − stok sekarang. Barang yang belum pernah terjual diisi hingga 2× stok minimum. Jumlah, satuan & pemasok bisa diubah.</p>
+      </div>
+      <div class="table-wrap mt"><table class="plan-table">
+        <thead><tr><th><input type="checkbox" id="plChkAll" title="Pilih semua"></th><th>Barang</th><th class="num">Stok</th><th class="num">Min</th><th class="num">Terjual/hari</th><th>Perkiraan habis</th><th>Pemasok</th><th>Pesan</th><th class="num">Perkiraan biaya</th></tr></thead>
+        <tbody id="plRows"></tbody>
+      </table></div>
+      <datalist id="supList">${[...new Set(state.purchases.map((x) => x.party).concat(state.products.map((p) => p.supplier)).filter(Boolean))].sort().map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
+      <h3 class="mt">Pesanan per Pemasok</h3>
+      <div id="plGroups" class="plan-groups"></div>`;
+
+    let rows = [];
+    const draw = () => {
+      rows = restockPlan(planWh, planAll);
+      $('#plRows').innerHTML = rows.length ? rows.map((r) => {
+        const st = r.stock <= 0 ? ['Habis', 'badge-red'] : r.urgent ? ['Di bawah minimum', 'badge-yellow'] : r.daysLeft !== null ? [`± ${fmtNum(Math.floor(r.daysLeft))} hari lagi`, 'badge-blue'] : ['Aman', 'badge-green'];
+        return `<tr data-id="${r.p.id}" class="${r.on ? '' : 'plan-off'}">
+          <td><input type="checkbox" class="pl-on" ${r.on ? 'checked' : ''}></td>
+          <td style="white-space:normal"><strong>${esc(r.p.name)}</strong><br><span class="muted" style="font-size:12px">${esc(r.p.sku)}${r.p.category ? ' · ' + esc(r.p.category) : ''}</span></td>
+          <td class="num">${fmtNum(r.stock)} ${esc(r.p.unit)}${unitsOf(r.p).length && r.stock > 0 ? `<br><span class="muted" style="font-size:12px">${esc(fmtUnits(r.p, r.stock))}</span>` : ''}</td>
+          <td class="num muted">${fmtNum(r.min)}</td>
+          <td class="num">${r.avg ? fmtNum(round2(r.avg)) : '<span class="muted">—</span>'}</td>
+          <td><span class="badge ${st[1]}">${st[0]}</span></td>
+          <td><input class="pl-sup" list="supList" value="${esc(r.supplier)}" placeholder="Nama pemasok" style="width:150px"></td>
+          <td><div class="qty-unit"><input class="pl-qty" type="number" min="0" step="1" value="${r.qty}" style="width:70px">${unitsOf(r.p).length ? `<select class="pl-unit">${unitOptions(r.p, r.unit)}</select>` : `<span>${esc(r.p.unit)}</span>`}</div>
+            <div class="tier-note">kebutuhan ${fmtNum(r.need)} ${esc(r.p.unit)}${r.factor > 1 ? ` · dipesan ${fmtNum(r.qty * r.factor)}` : ''}</div></td>
+          <td class="num pl-cost">${rupiah(r.cost)}</td></tr>`;
+      }).join('') : `<tr><td colspan="9" class="empty">Belum ada barang yang perlu dibeli 👍${planAll ? '' : '<br><span style="font-size:13px">Centang <em>Tampilkan juga yang belum mendesak</em> untuk melihat usulan lainnya.</span>'}</td></tr>`;
+      $('#plChkAll').checked = rows.length > 0 && rows.every((r) => r.on);
+      drawGroups();
+    };
+    const drawGroups = () => {
+      const groups = planGroups(rows);
+      $('#plGroups').innerHTML = groups.length ? groups.map((g, k) => {
+        const ph = phoneOf(g.supplier);
+        return `<div class="card plan-group">
+          <div class="toolbar" style="margin:0"><div><strong>${g.supplier ? esc(g.supplier) : '<span class="text-red">Pemasok belum diisi</span>'}</strong>
+            <div class="muted" style="font-size:13px">${g.rows.length} barang · perkiraan ${rupiah(g.total)}${ph ? ' · ' + fmtPhone(ph) : ''}</div></div>
+            <span class="spacer"></span>
+            ${canPage('pembelian') ? `<button class="btn btn-sm btn-primary" data-buy="${k}">🚚 Buat Pembelian</button>` : ''}
+            <button class="btn btn-sm btn-wa" data-wa="${k}">📱 Pesan via WA</button>
+            <button class="btn btn-sm" data-print="${k}">🖨 Cetak</button></div>
+          <div class="plan-items">${g.rows.map((r) => `<span>${esc(r.p.name)} <strong>${esc(planQtyText(r))}</strong></span>`).join('')}</div>
+        </div>`;
+      }).join('') : '<p class="muted">Centang barang di tabel untuk menyusun pesanan.</p>';
+      $('#plGroups').onclick = (e) => {
+        const b = e.target.closest('button');
+        if (!b) return;
+        const g = groups[b.dataset.buy ?? b.dataset.wa ?? b.dataset.print];
+        if (!g) return;
+        if (b.dataset.print !== undefined) return printPlan(g);
+        if (b.dataset.wa !== undefined) return planWaModal(g);
+        invoiceForm('purchase', { party: g.supplier, warehouseId: planWh || defaultWh(), note: 'Dari rencana belanja',
+          items: g.rows.map((r) => ({ productId: r.p.id, qty: r.qty, unit: r.unit, price: r.price })) });
+      };
+    };
+    const rowOf = (tr) => rows.find((r) => r.p.id === tr.dataset.id);
+    const edit = (r) => (planEdits[r.p.id] = Object.assign({}, planEdits[r.p.id] && planEdits[r.p.id].need === r.need ? planEdits[r.p.id] : {}, { need: r.need }));
+    const refreshRow = (tr, r) => {
+      r.cost = round2(r.qty * r.price);
+      $('.pl-cost', tr).textContent = rupiah(r.cost);
+      $('.tier-note', tr).textContent = `kebutuhan ${fmtNum(r.need)} ${r.p.unit}${r.factor > 1 ? ` · dipesan ${fmtNum(r.qty * r.factor)}` : ''}`;
+      tr.classList.toggle('plan-off', !r.on);
+      drawGroups();
+    };
+    const tb = $('#plRows');
+    tb.addEventListener('input', (e) => {
+      const tr = e.target.closest('tr'), r = tr && rowOf(tr);
+      if (!r) return;
+      if (e.target.classList.contains('pl-qty')) { r.qty = Math.max(0, Math.ceil(num(e.target.value))); edit(r).qty = r.qty; refreshRow(tr, r); }
+      if (e.target.classList.contains('pl-sup')) { r.supplier = e.target.value; drawGroups(); }
+    });
+    tb.addEventListener('change', (e) => {
+      const tr = e.target.closest('tr'), r = tr && rowOf(tr);
+      if (!r) return;
+      if (e.target.classList.contains('pl-on')) { r.on = e.target.checked; edit(r).off = !r.on; refreshRow(tr, r); $('#plChkAll').checked = rows.every((x) => x.on); }
+      if (e.target.classList.contains('pl-unit')) {
+        const ed = edit(r); ed.unit = e.target.value; delete ed.qty;
+        draw();
+      }
+      if (e.target.classList.contains('pl-sup')) {
+        const v = e.target.value.trim();
+        const lbParty = (lastBuys()[r.p.id] || {}).party || '';
+        if (v === lbParty || !v) delete r.p.supplier; else r.p.supplier = v;
+        save();
+        draw();
+      }
+    });
+    $('#plChkAll').onchange = (e) => { rows.forEach((r) => { r.on = e.target.checked; edit(r).off = !r.on; }); draw(); };
+    $('#plDays').onchange = (e) => { s.planDays = +e.target.value; save(); draw(); };
+    $('#plCover').onchange = (e) => { s.planCover = Math.min(365, Math.max(1, Math.round(num(e.target.value)) || 14)); e.target.value = s.planCover; save(); render(); };
+    if ($('#plWh')) $('#plWh').onchange = (e) => { planWh = e.target.value; draw(); };
+    $('#plAll').onchange = (e) => { planAll = e.target.checked; draw(); };
+    $('#plReset').onclick = () => { Object.keys(planEdits).forEach((k) => delete planEdits[k]); draw(); toast('Usulan dihitung ulang'); };
+    $('#plCsv').onclick = () => downloadFile('rencana-belanja-' + today() + '.csv', toCSV([
+      ['SKU', 'Barang', 'Stok', 'Satuan Dasar', 'Stok Minimum', 'Terjual per Hari', 'Perkiraan Habis (hari)', 'Kebutuhan', 'Pemasok', 'Jumlah Pesan', 'Satuan Pesan', 'Perkiraan Harga', 'Perkiraan Biaya', 'Dipilih'],
+      ...rows.map((r) => [r.p.sku, r.p.name, r.stock, r.p.unit, r.min, round2(r.avg), r.daysLeft === null ? '' : Math.floor(r.daysLeft), r.need, r.supplier, r.qty, r.unit, r.price, r.cost, r.on ? 'Ya' : 'Tidak']),
+    ]), 'text/csv');
+    draw();
+  }
+
   function renderStock(el) {
     el.innerHTML = `
       <div class="toolbar">
@@ -2104,9 +2358,10 @@
     };
   }
 
-  function invoiceForm(kind) {
+  /** pre (opsional): isian awal {party, warehouseId, note, items:[{productId, qty, unit, price}]} */
+  function invoiceForm(kind, pre) {
     const isSale = kind === 'sale';
-    const startWh = isSale ? posWh() : defaultWh();
+    const startWh = (pre && pre.warehouseId && warehouse(pre.warehouseId) && pre.warehouseId) || (isSale ? posWh() : defaultWh());
     const optionsFor = (wh) => state.products.slice().sort((a, b) => a.name.localeCompare(b.name))
       .map((p) => `<option value="${p.id}">${esc(p.name)} (${esc(p.sku)}) — stok ${fmtNum(stockAt(p, wh))}</option>`).join('');
     let productOptions = optionsFor(startWh);
@@ -2238,6 +2493,29 @@
         }
       });
       $('[name=discount]', root).addEventListener('input', recalc);
+      if (pre) {
+        if (pre.party) $('[name=party]', root).value = pre.party;
+        if (pre.note) $('[name=note]', root).value = pre.note;
+        if (pre.items && pre.items.length) {
+          tbody.innerHTML = '';
+          pre.items.forEach((it) => {
+            const p = product(it.productId);
+            if (!p) return;
+            addRow();
+            const tr = tbody.lastElementChild;
+            $('.pid', tr).value = p.id;
+            const us = $('.unit', tr);
+            us.innerHTML = unitOptions(p, unitDef(p, it.unit).name);
+            us.hidden = !unitsOf(p).length;
+            $('.qty', tr).value = it.qty;
+            if (it.price !== undefined) { $('.price', tr).value = it.price; $('.price', tr).dataset.auto = '0'; }
+            autoPrice(tr);
+            if (it.price !== undefined) $('.tier-note', tr).textContent = unitDef(p, it.unit).factor > 1 ? `= ${fmtNum(it.qty * unitDef(p, it.unit).factor)} ${p.unit}` : 'harga beli terakhir';
+          });
+          if (!tbody.children.length) addRow();
+        }
+        recalc();
+      }
 
       $('#f', root).onsubmit = (e) => {
         e.preventDefault();

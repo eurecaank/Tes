@@ -365,3 +365,13 @@ tr.row-err td { background: #fef2f2; }
 .unit-sel { width: auto; padding: 1px 4px; font-size: 12px; height: auto; display: inline-block; }
 .qty-unit { display: flex; gap: 4px; justify-content: flex-end; }
 .qty-unit select { width: auto; }
+
+/* Rencana belanja */
+label.inline { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-weight: 500; }
+.plan-table tr.plan-off td { opacity: .45; }
+.plan-table tr.plan-off td:first-child { opacity: 1; }
+.plan-groups { display: grid; gap: 12px; }
+.plan-items { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 8px; font-size: 13px; }
+.plan-items span { background: var(--bg, #f3f4f6); padding: 3px 8px; border-radius: 6px; }
+.plan-table .qty-unit { justify-content: flex-start; align-items: center; }
+.plan-table .qty-unit span { color: var(--muted); }

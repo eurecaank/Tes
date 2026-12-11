@@ -9,6 +9,7 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 |---|---|
 | **Dashboard** | Saldo kas, penjualan & laba bulan ini, nilai persediaan, grafik arus kas 6 bulan, peringatan stok menipis |
 | **Data Barang** | Tambah/edit/hapus barang (SKU, kategori, satuan, harga beli/jual, margin, stok minimum), filter, export CSV, **impor massal dari Excel/Google Sheets/CSV** dengan pratinjau |
+| **Rencana Belanja** | Usulan pembelian ulang otomatis dari stok minimum dan rata-rata penjualan (dikurangi retur); dikelompokkan per pemasok, lalu langsung jadi faktur pembelian, pesanan WhatsApp, atau daftar pesanan cetak |
 | **Satuan Bertingkat** | Satu barang bisa dijual/dibeli per pcs, pak, dus, dll. dengan harga & barcode sendiri; stok tetap dalam satuan dasar dan dikonversi otomatis (kasir, faktur, retur, opname); stok ditampilkan juga dalam satuan besar (mis. 16 dus 18 pcs) |
 | **Harga Grosir** | Harga bertingkat per barang (mis. ≥10 pcs Rp 3.300, ≥40 pcs Rp 3.100). Harga otomatis menyesuaikan jumlah di kasir & form penjualan, saran "+X lagi dapat harga grosir", tanda grosir & total hemat di keranjang, struk, dan struk WhatsApp |
 | **Gudang** | Banyak gudang/toko/cabang: stok tiap barang dicatat per lokasi, nilai persediaan per gudang, matriks stok barang × gudang (klik angka untuk penyesuaian), gudang default & gudang kasir |
@@ -75,6 +76,28 @@ Tanpa pengguna, aplikasi terbuka seperti biasa. Untuk mengaktifkan login:
    - SKU kosong untuk barang baru dibuat otomatis.
 6. **Stok** hanya dipakai sebagai stok awal barang baru, dan masuk ke gudang yang dipilih atau ke kolom stok per gudang. Untuk barang yang sudah ada, ubah stok lewat **Stok Opname** supaya selisihnya tercatat.
 7. File hasil **Export CSV** bisa diedit lalu diimpor kembali. Cara ini praktis untuk mengubah banyak harga sekaligus.
+
+## Rencana Belanja (Pembelian Ulang)
+
+Buka **Barang → Rencana Belanja** (angka merah di menu = jumlah barang di bawah stok minimum).
+
+1. **Cara usulan dihitung:**
+   - Kebutuhan = stok minimum + rata-rata terjual per hari × *stok cukup untuk N hari* − stok sekarang.
+   - Rata-rata diambil dari penjualan bersih (dikurangi retur) pada periode acuan: 7/14/30/60/90 hari.
+   - Barang yang belum pernah terjual diisi hingga 2× stok minimum.
+2. Yang tampil: barang di bawah minimum, atau yang diperkirakan habis sebelum N hari. Centang **Tampilkan juga yang belum mendesak** untuk melihat usulan lainnya.
+3. **Satuan beli:**
+   - Kalau barang punya satuan besar (dus/pak), usulan otomatis dibulatkan ke satuan itu.
+   - Jumlah, satuan, dan centang bisa diubah. **Hitung ulang** membuang perubahan tersebut.
+4. **Pemasok:**
+   - Diambil dari faktur pembelian terakhir.
+   - Bisa diganti, dan pilihannya disimpan per barang.
+   - Perkiraan biaya memakai harga beli terakhir per satuan.
+5. **Pesanan per Pemasok** (di bawah tabel), tersedia tiga aksi:
+   - **Buat Pembelian** membuka form pembelian yang sudah terisi.
+   - **Pesan via WA** mengirim daftar pesanan ke WhatsApp pemasok. Nomornya disimpan untuk pesanan berikutnya.
+   - **Cetak** membuat lembar *Daftar Pesanan Barang*.
+6. Kalau ada beberapa gudang, pilih gudang untuk menghitung kebutuhan per gudang. Form pembelian akan memasukkan barang ke gudang tersebut.
 
 ## Satuan Bertingkat (pcs / pak / dus)
 
