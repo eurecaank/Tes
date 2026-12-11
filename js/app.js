@@ -74,6 +74,7 @@
     users: [], // pengguna & PIN (kosong = tanpa login)
     logs: [], // log aktivitas
     promos: [], // promo otomatis kasir
+    shifts: [], // shift kasir & hitung laci
     recovery: '', // hash kode pemulihan PIN pemilik
     counters: { sale: 0, purchase: 0, receivable: 0, payable: 0 },
   };
@@ -101,6 +102,7 @@
     s.users = s.users || [];
     s.logs = s.logs || [];
     s.promos = s.promos || [];
+    s.shifts = s.shifts || [];
     const defWh = (s.warehouses.find((w) => w.isDefault && !w.deleted) || s.warehouses[0]).id;
     s.products.forEach((p) => {
       if (!p.stocks) p.stocks = { [defWh]: p.stock || 0 };
@@ -312,6 +314,9 @@
 
   function addTransaction(t) {
     const tx = Object.assign({ id: uid(), date: today(), note: '', ref: '', by: who() }, t);
+    // transaksi kas hari ini selama shift kasir terbuka ikut dihitung di laci shift tersebut
+    const sh = tx.date === today() && state.shifts && state.shifts.find((x) => !x.closeAt && x.by === who());
+    if (sh) tx.shiftId = sh.id;
     state.transactions.push(tx);
     return tx;
   }
@@ -2629,6 +2634,8 @@
       id: uid(), no, date: o.date, time: pad(now.getHours(), 2) + ':' + pad(now.getMinutes(), 2), party, items, subtotal, discount, total,
       method: o.credit ? 'Tempo' : o.method, dueDate: o.credit && paidNow < total ? o.dueDate : '', note: o.note || '', payments: [], warehouseId: wh, by: who(),
     }, o.extra || {});
+    const sh = isSale && o.date === today() && state.shifts.find((x) => !x.closeAt && x.by === who());
+    if (sh) inv.shiftId = sh.id;
     (isSale ? state.sales : state.purchases).push(inv);
     if (paidNow > 0) {
       const label = paidNow < total ? 'Uang muka ' : (isSale ? 'Penjualan ' : 'Pembelian ');
@@ -3603,10 +3610,11 @@
     const drawToday = () => {
       const t = todaySummary(today());
       $('#posToday').innerHTML = `<div style="white-space:nowrap" title="${t.count} transaksi hari ini"><strong>Hari ini</strong> · ${t.count} trx · ${rupiah(t.omzet)}</div>
-        <div style="display:flex;gap:6px"><button class="btn btn-sm ${held.length ? 'btn-held' : ''}" id="heldBtn" title="Transaksi ditahan (F7)">⏸ Ditahan${held.length ? ` <span class="held-count">${held.length}</span>` : ''}</button>
+        <div style="display:flex;gap:6px">${(() => { const sh = openShift(); return sh ? `<button class="btn btn-sm shift-on" id="shiftBtn" title="Shift ${esc(sh.no)} · laci, tutup shift">🟢 Shift ${timeOfIso(sh.openAt)}</button>` : `<button class="btn btn-sm ${state.settings.requireShift ? 'btn-primary' : ''}" id="shiftBtn" title="Buka shift & modal laci">▶ Buka Shift</button>`; })()}<button class="btn btn-sm ${held.length ? 'btn-held' : ''}" id="heldBtn" title="Transaksi ditahan (F7)">⏸ Ditahan${held.length ? ` <span class="held-count">${held.length}</span>` : ''}</button>
         <button class="btn btn-sm" id="recapBtn" title="Rekap / tutup kasir">📋 Rekap</button></div>`;
       $('#recapBtn').onclick = () => recapModal();
       $('#heldBtn').onclick = () => heldModal();
+      $('#shiftBtn').onclick = () => (openShift() ? shiftsModal() : openShiftModal());
     };
 
     const drawCart = () => {
@@ -3668,6 +3676,7 @@
     function pay() {
       const tt = cartTotals();
       if (!pos.items.length) return;
+      if (state.settings.requireShift && !openShift()) { toast('Buka shift dulu sebelum menerima pembayaran.', 'error'); return openShiftModal(); }
       if (pos.method === 'Tunai' && tt.received < tt.total) { toast('Uang diterima kurang dari total.', 'error'); return $('#posCash') && $('#posCash').focus(); }
       const items = pos.items.filter((i) => i.qty > 0);
       const problem = stockProblem(items, posWh());
@@ -3847,6 +3856,239 @@
       };
       setTimeout(() => $('#rcPrint', root).focus(), 0);
     });
+  }
+
+  // =========================================================
+  // SHIFT KASIR & HITUNG UANG LACI
+  // =========================================================
+  // Selama shift terbuka, setiap transaksi kas hari itu oleh kasir yang sama ditandai shiftId,
+  // sehingga uang tunai yang seharusnya ada di laci bisa dihitung:
+  //   modal awal + uang tunai masuk − uang tunai keluar + uang ditambah ke laci − uang diambil dari laci.
+  // Uang ditambah/diambil dari laci (setoran ke brankas, tambah uang kembalian) hanya memindahkan uang
+  // di dalam kas usaha, jadi tidak dicatat sebagai pemasukan/pengeluaran.
+  const CAT_CASH_DIFF = 'Selisih Kas';
+  const DENOMS = [['k100000', 100000, 'Rp 100.000'], ['k50000', 50000, 'Rp 50.000'], ['k20000', 20000, 'Rp 20.000'], ['k10000', 10000, 'Rp 10.000'],
+    ['k5000', 5000, 'Rp 5.000'], ['k2000', 2000, 'Rp 2.000'], ['k1000', 1000, 'Rp 1.000'], ['c1000', 1000, 'Koin 1.000'], ['c500', 500, 'Koin 500'], ['c200', 200, 'Koin 200'], ['c100', 100, 'Koin 100']];
+  const openShift = () => state.shifts.find((s) => !s.closeAt && s.by === who());
+  const timeOfIso = (iso) => { const d = new Date(iso); return (isoDate(d) === today() ? '' : fmtDate(isoDate(d)) + ' ') + pad(d.getHours(), 2) + ':' + pad(d.getMinutes(), 2); };
+
+  /** Rincian uang shift (dihitung ulang dari data, untuk shift yang masih terbuka). */
+  function shiftCalc(sh) {
+    const txs = state.transactions.filter((t) => t.shiftId === sh.id);
+    const cash = txs.filter((t) => (t.method || 'Tunai') === 'Tunai');
+    const sumOf = (arr) => round2(arr.reduce((a, t) => a + t.amount, 0));
+    const c = {
+      cashSales: sumOf(cash.filter((t) => t.type === 'income' && t.category === CAT_SALE)),
+      cashOtherIn: sumOf(cash.filter((t) => t.type === 'income' && t.category !== CAT_SALE)),
+      cashRefunds: sumOf(cash.filter((t) => t.type === 'expense' && t.category === CAT_SALE_RET)),
+      cashOtherOut: sumOf(cash.filter((t) => t.type === 'expense' && t.category !== CAT_SALE_RET)),
+      movesIn: round2((sh.moves || []).filter((m) => m.type === 'in').reduce((a, m) => a + m.amount, 0)),
+      movesOut: round2((sh.moves || []).filter((m) => m.type === 'out').reduce((a, m) => a + m.amount, 0)),
+      byMethod: {},
+    };
+    txs.filter((t) => t.type === 'income').forEach((t) => (c.byMethod[t.method || 'Tunai'] = round2((c.byMethod[t.method || 'Tunai'] || 0) + t.amount)));
+    const sales = state.sales.filter((s) => s.shiftId === sh.id);
+    c.count = sales.length;
+    c.omzet = round2(sales.reduce((a, s) => a + s.total, 0));
+    c.credit = round2(sales.reduce((a, s) => a + remainingOf(s), 0));
+    c.expected = round2(sh.opening + c.cashSales + c.cashOtherIn - c.cashRefunds - c.cashOtherOut + c.movesIn - c.movesOut);
+    return c;
+  }
+  const shiftNums = (sh) => (sh.closeAt ? sh.calc : shiftCalc(sh));
+
+  function openShiftModal(after) {
+    if (openShift()) return toast('Shift Anda masih terbuka.', 'error');
+    const lastClosed = state.shifts.filter((s) => s.closeAt).sort((a, b) => b.closeAt.localeCompare(a.closeAt))[0];
+    const others = state.shifts.filter((s) => !s.closeAt);
+    openModal('Buka Shift Kasir', `
+      <form id="sf" class="form-grid">
+        <div class="full muted">Kasir: <strong>${esc(who() || 'Kasir')}</strong> · ${fmtDate(today())} ${hhmm(new Date())}${others.length ? `<br>Shift lain yang masih terbuka: ${others.map((s) => esc(s.by || 'Kasir')).join(', ')}` : ''}</div>
+        <div class="full"><label>Modal awal di laci (uang kembalian)</label><input name="opening" type="number" min="0" step="any" value="${lastClosed ? lastClosed.leftover || 0 : 0}" required>
+          ${lastClosed && lastClosed.leftover ? `<div class="muted" style="font-size:12px">Disisakan dari shift ${esc(lastClosed.no)} (${esc(lastClosed.by || 'Kasir')}): ${rupiah(lastClosed.leftover)}</div>` : ''}</div>
+        <div class="full"><label>Catatan <span class="muted">(opsional)</span></label><input name="note" placeholder="mis. shift pagi"></div>
+        <div class="full form-actions"><button type="button" class="btn" data-close>Batal</button><button class="btn btn-primary">▶ Buka Shift</button></div>
+      </form>`, (root) => {
+      $('#sf', root).onsubmit = (e) => {
+        e.preventDefault();
+        const fd = Object.fromEntries(new FormData(e.target));
+        state.counters.shift = (state.counters.shift || 0) + 1;
+        const sh = { id: uid(), no: 'SH-' + today().replace(/-/g, '').slice(2) + '-' + pad(state.counters.shift, 3), by: who(), openAt: new Date().toISOString(), opening: Math.max(0, num(fd.opening)), note: fd.note.trim(), moves: [] };
+        state.shifts.push(sh);
+        logAct('Membuka shift ' + sh.no + ' (modal ' + rupiah(sh.opening) + ')');
+        save(); closeModal(); render(); toast('Shift dibuka');
+        if (after) after();
+      };
+    });
+  }
+
+  /** Uang ditambah ke / diambil dari laci selama shift. */
+  function drawerModal() {
+    const sh = openShift();
+    if (!sh) return openShiftModal();
+    const c = shiftCalc(sh);
+    openModal('Laci Kasir · ' + sh.no, `
+      <div class="drawer-now"><div><div class="muted">Uang tunai seharusnya di laci</div><div class="stat-value">${rupiah(c.expected)}</div></div>
+        <div class="muted" style="font-size:13px">Dibuka ${timeOfIso(sh.openAt)} · modal awal ${rupiah(sh.opening)}</div></div>
+      <form id="mf" class="form-grid mt">
+        <div><label>Jenis</label><select name="type"><option value="out">Ambil dari laci (setor ke brankas/pemilik)</option><option value="in">Tambah ke laci (uang kembalian)</option></select></div>
+        <div><label>Jumlah (Rp)</label><input name="amount" type="number" min="1" step="any" required></div>
+        <div class="full"><label>Keterangan</label><input name="note" placeholder="mis. setor ke pemilik, tukar uang kecil" required></div>
+        <div class="full muted" style="font-size:12px">Untuk belanja/biaya yang dibayar dari laci, catat sebagai pengeluaran (metode Tunai) di menu Kas &amp; Keuangan; otomatis ikut terhitung di shift ini.</div>
+        <div class="full form-actions"><button type="button" class="btn" data-close>Tutup</button><button class="btn btn-primary">Simpan</button></div>
+      </form>
+      ${(sh.moves || []).length ? `<div class="table-wrap mt"><table><thead><tr><th>Jam</th><th>Keterangan</th><th class="num">Jumlah</th></tr></thead><tbody>${sh.moves.map((m) => `<tr><td>${timeOfIso(m.at)}</td><td>${esc(m.note)}${m.by ? ` <span class="muted">· ${esc(m.by)}</span>` : ''}</td><td class="num ${m.type === 'out' ? 'text-red' : 'text-green'}">${m.type === 'out' ? '−' : '+'} ${rupiah(m.amount)}</td></tr>`).join('')}</tbody></table></div>` : ''}`, (root) => {
+      $('#mf', root).onsubmit = (e) => {
+        e.preventDefault();
+        const fd = Object.fromEntries(new FormData(e.target));
+        const amount = round2(num(fd.amount));
+        if (!(amount > 0)) return toast('Isi jumlah uang.', 'error');
+        if (fd.type === 'out' && amount > c.expected) return toast(`Uang di laci seharusnya hanya ${rupiah(c.expected)}.`, 'error');
+        sh.moves.push({ id: uid(), at: new Date().toISOString(), type: fd.type, amount, note: fd.note.trim(), by: who() });
+        logAct((fd.type === 'out' ? 'Mengambil ' : 'Menambah ') + rupiah(amount) + (fd.type === 'out' ? ' dari' : ' ke') + ' laci (' + sh.no + '): ' + fd.note.trim());
+        save(); toast('Tercatat'); render(); drawerModal();
+      };
+    });
+  }
+
+  function closeShiftModal(sh) {
+    sh = sh || openShift();
+    if (!sh) return toast('Tidak ada shift yang terbuka.', 'error');
+    const c = shiftCalc(sh);
+    const r = (l, v, cls = '') => `<div class="report-row ${cls}"><span>${l}</span><span>${v}</span></div>`;
+    openModal('Tutup Shift · ' + sh.no, `
+      <form id="cf">
+        <div class="shift-close">
+          <div>
+            <h3 style="margin-top:0">Uang tunai seharusnya</h3>
+            ${r('Modal awal', rupiah(sh.opening), 'indent')}
+            ${r('+ Penjualan tunai', rupiah(c.cashSales), 'indent')}
+            ${c.cashOtherIn ? r('+ Penerimaan tunai lain', rupiah(c.cashOtherIn), 'indent') : ''}
+            ${c.cashRefunds ? r('− Uang retur ke pelanggan', rupiah(c.cashRefunds), 'indent') : ''}
+            ${c.cashOtherOut ? r('− Pengeluaran tunai', rupiah(c.cashOtherOut), 'indent') : ''}
+            ${c.movesIn ? r('+ Ditambah ke laci', rupiah(c.movesIn), 'indent') : ''}
+            ${c.movesOut ? r('− Diambil dari laci', rupiah(c.movesOut), 'indent') : ''}
+            ${r('<strong>Seharusnya di laci</strong>', `<strong>${rupiah(c.expected)}</strong>`, 'total')}
+            <div class="muted mt" style="font-size:13px">${fmtNum(c.count)} transaksi · omzet ${rupiah(c.omzet)}${c.credit ? ' · tempo ' + rupiah(c.credit) : ''}</div>
+            ${Object.entries(c.byMethod).filter(([m]) => m !== 'Tunai').map(([m, v]) => `<div class="muted" style="font-size:13px">${esc(m)}: <strong>${rupiah(v)}</strong> <span>(cocokkan dengan mesin EDC / aplikasi)</span></div>`).join('')}
+          </div>
+          <div>
+            <h3 style="margin-top:0">Hitung uang di laci</h3>
+            <div class="denoms">${DENOMS.map(([k, v, l]) => `<label><span>${l}</span><input type="number" min="0" step="1" name="${k}" placeholder="0" inputmode="numeric"><small data-sub="${k}"></small></label>`).join('')}</div>
+            <label class="mt">atau isi total langsung (Rp)</label><input name="direct" type="number" min="0" step="any" placeholder="kosongkan jika menghitung per pecahan">
+          </div>
+        </div>
+        <div class="shift-result" id="shRes"></div>
+        <div class="form-grid mt">
+          <div><label>Disisakan di laci untuk shift berikutnya</label><input name="leftover" type="number" min="0" step="any" value="${sh.opening}"></div>
+          <div><label>Catatan <span class="muted" id="noteReq"></span></label><input name="note" placeholder="mis. kurang karena salah kembalian"></div>
+          <div class="full" id="diffOpt" hidden><label style="display:flex;gap:8px;align-items:center;color:var(--text);margin:0"><input type="checkbox" name="book" checked style="width:auto"> Catat selisih ke Kas &amp; Keuangan (kategori "${CAT_CASH_DIFF}") agar saldo kas sesuai uang yang ada</label></div>
+        </div>
+        <div class="form-actions"><button type="button" class="btn" data-close>Batal</button><button class="btn btn-primary">■ Tutup Shift &amp; Cetak</button></div>
+      </form>`, (root) => {
+      const f = $('#cf', root);
+      let counted = 0, diff = 0;
+      const upd = () => {
+        const fd = new FormData(f);
+        let sum = 0;
+        DENOMS.forEach(([k, v]) => { const q = Math.max(0, Math.floor(num(fd.get(k)))); sum += q * v; $(`[data-sub="${k}"]`, root).textContent = q ? rupiah(q * v) : ''; });
+        const direct = String(fd.get('direct') || '').trim();
+        counted = round2(direct !== '' ? num(direct) : sum);
+        diff = round2(counted - c.expected);
+        const st = diff === 0 ? ['Pas ✓', 'ok'] : diff > 0 ? ['Lebih ' + rupiah(diff), 'over'] : ['Kurang ' + rupiah(-diff), 'short'];
+        $('#shRes', root).innerHTML = `<div><span class="muted">Dihitung</span><strong>${rupiah(counted)}</strong></div><div><span class="muted">Seharusnya</span><strong>${rupiah(c.expected)}</strong></div><div class="res-${st[1]}"><span class="muted">Selisih</span><strong>${st[0]}</strong></div>
+          <div><span class="muted">Disetor (dihitung − disisakan)</span><strong>${rupiah(Math.max(0, counted - num(fd.get('leftover'))))}</strong></div>`;
+        $('#diffOpt', root).hidden = diff === 0;
+        $('#noteReq', root).textContent = diff ? '(wajib karena ada selisih)' : '(opsional)';
+      };
+      f.addEventListener('input', upd);
+      upd();
+      f.onsubmit = (e) => {
+        e.preventDefault();
+        upd();
+        const fd = Object.fromEntries(new FormData(f));
+        const hasCount = DENOMS.some(([k]) => num(fd[k]) > 0) || String(fd.direct).trim() !== '';
+        if (!hasCount && c.expected > 0 && !confirm('Uang di laci belum dihitung (Rp 0). Tetap tutup shift dengan hasil hitung Rp 0?')) return;
+        if (diff && !fd.note.trim()) return toast('Isi catatan penyebab selisih.', 'error');
+        const leftover = round2(Math.max(0, num(fd.leftover)));
+        if (leftover > counted) return toast('Uang yang disisakan melebihi uang yang dihitung.', 'error');
+        const denoms = {};
+        DENOMS.forEach(([k]) => { const q = Math.floor(num(fd[k])); if (q > 0) denoms[k] = q; });
+        Object.assign(sh, { closeAt: new Date().toISOString(), closedBy: who(), counted, diff, leftover, deposit: round2(counted - leftover), denoms, closeNote: fd.note.trim(), calc: c });
+        if (diff && fd.book) {
+          const tx = addTransaction({ date: today(), type: diff > 0 ? 'income' : 'expense', category: CAT_CASH_DIFF, amount: Math.abs(diff), method: 'Tunai', note: `Selisih kas ${sh.no}${sh.by ? ' (' + sh.by + ')' : ''}: ${fd.note.trim()}`, ref: sh.id });
+          delete tx.shiftId;
+          sh.diffTx = tx.id;
+        }
+        logAct(`Menutup shift ${sh.no}: dihitung ${rupiah(counted)}, seharusnya ${rupiah(c.expected)}` + (diff ? `, selisih ${diff > 0 ? '+' : '−'}${rupiah(Math.abs(diff))}` : ', pas'));
+        save(); closeModal(); render();
+        toast('Shift ditutup' + (diff ? ` (selisih ${diff > 0 ? 'lebih' : 'kurang'} ${rupiah(Math.abs(diff))})` : ''));
+        printReceipt(shiftReportHTML(sh));
+      };
+    }, true);
+  }
+
+  function shiftReportHTML(sh) {
+    const s = state.settings, c = shiftNums(sh);
+    const w = Number(s.receiptWidth) === 80 ? 80 : 58;
+    const n = (v) => Math.round(v).toLocaleString('id-ID');
+    const row = (l, r, cls = '') => `<div class="r-row ${cls}"><span>${l}</span><span>${r}</span></div>`;
+    return `<div class="receipt r${w}">
+      <div class="r-center r-biz">${esc(s.name)}</div>
+      <div class="r-center">LAPORAN SHIFT KASIR</div>
+      <div class="r-line"></div>
+      ${row('No', esc(sh.no))}${row('Kasir', esc(sh.by || '-'))}
+      ${row('Buka', timeOfIso(sh.openAt))}${row('Tutup', sh.closeAt ? timeOfIso(sh.closeAt) : 'masih buka')}
+      <div class="r-line"></div>
+      ${row('Transaksi', fmtNum(c.count))}${row('Omzet', n(c.omzet), 'r-total')}
+      ${c.credit ? row('Tempo (belum dibayar)', n(c.credit)) : ''}
+      <div>Uang masuk per metode:</div>
+      ${Object.entries(c.byMethod).map(([m, v]) => row('&nbsp;&nbsp;' + esc(m), n(v))).join('') || row('&nbsp;&nbsp;-', '0')}
+      <div class="r-line"></div>
+      <div>Uang tunai di laci:</div>
+      ${row('&nbsp;&nbsp;Modal awal', n(sh.opening))}
+      ${row('&nbsp;&nbsp;+ Penjualan tunai', n(c.cashSales))}
+      ${c.cashOtherIn ? row('&nbsp;&nbsp;+ Penerimaan lain', n(c.cashOtherIn)) : ''}
+      ${c.cashRefunds ? row('&nbsp;&nbsp;− Retur tunai', n(c.cashRefunds)) : ''}
+      ${c.cashOtherOut ? row('&nbsp;&nbsp;− Pengeluaran', n(c.cashOtherOut)) : ''}
+      ${c.movesIn ? row('&nbsp;&nbsp;+ Ditambah', n(c.movesIn)) : ''}
+      ${c.movesOut ? row('&nbsp;&nbsp;− Diambil', n(c.movesOut)) : ''}
+      ${row('Seharusnya', n(c.expected), 'r-total')}
+      ${sh.closeAt ? row('Dihitung', n(sh.counted), 'r-total') + row('SELISIH', sh.diff === 0 ? 'PAS' : (sh.diff > 0 ? '+' : '-') + n(Math.abs(sh.diff)), 'r-total')
+        + row('Disisakan di laci', n(sh.leftover)) + row('Disetor', n(sh.deposit)) : ''}
+      ${sh.closeAt && Object.keys(sh.denoms || {}).length ? '<div class="r-line"></div><div>Rincian pecahan:</div>' + DENOMS.filter(([k]) => sh.denoms[k]).map(([k, v, l]) => row('&nbsp;&nbsp;' + l + ' x ' + sh.denoms[k], n(v * sh.denoms[k]))).join('') : ''}
+      ${(sh.moves || []).length ? '<div class="r-line"></div><div>Keluar/masuk laci:</div>' + sh.moves.map((m) => row('&nbsp;&nbsp;' + timeOfIso(m.at) + ' ' + esc(m.note), (m.type === 'out' ? '-' : '+') + n(m.amount))).join('') : ''}
+      ${sh.closeNote ? `<div class="r-line"></div><div>Catatan: ${esc(sh.closeNote)}</div>` : ''}
+      <div class="r-line"></div>
+      <div class="r-row"><span>Kasir</span><span>Supervisor</span></div><div style="height:40px"></div><div class="r-row"><span>(________)</span><span>(________)</span></div>
+      <div class="r-feed"></div>
+    </div>`;
+  }
+
+  function shiftsModal() {
+    const mineOnly = currentUser() && !can('allRecap');
+    const list = state.shifts.filter((s) => !mineOnly || s.by === who()).sort((a, b) => b.openAt.localeCompare(a.openAt)).slice(0, 60);
+    const diffBadge = (sh) => !sh.closeAt ? '<span class="badge badge-blue">Buka</span>' : sh.diff === 0 ? '<span class="badge badge-green">Pas</span>'
+      : `<span class="badge ${sh.diff > 0 ? 'badge-yellow' : 'badge-red'}">${sh.diff > 0 ? 'Lebih' : 'Kurang'} ${rupiah(Math.abs(sh.diff))}</span>`;
+    openModal('Shift Kasir', `<div id="shBox">
+      <div class="toolbar">${openShift() ? `<button class="btn" id="shDrawer">💵 Laci</button><button class="btn btn-primary" id="shClose">■ Tutup Shift Saya</button>` : '<button class="btn btn-primary" id="shOpen">▶ Buka Shift</button>'}</div>
+      ${list.length ? `<div class="table-wrap"><table>
+        <thead><tr><th>No</th><th>Kasir</th><th>Buka – Tutup</th><th class="num">Trx</th><th class="num">Omzet</th><th class="num">Seharusnya</th><th class="num">Dihitung</th><th>Selisih</th><th></th></tr></thead>
+        <tbody>${list.map((sh) => { const c = shiftNums(sh); return `<tr><td>${esc(sh.no)}</td><td>${esc(sh.by || '-')}</td><td>${timeOfIso(sh.openAt)} – ${sh.closeAt ? timeOfIso(sh.closeAt) : '…'}</td>
+          <td class="num">${fmtNum(c.count)}</td><td class="num">${rupiah(c.omzet)}</td><td class="num">${rupiah(c.expected)}</td><td class="num">${sh.closeAt ? rupiah(sh.counted) : '—'}</td><td>${diffBadge(sh)}${sh.closeNote ? `<div class="muted" style="font-size:11px;max-width:180px;white-space:normal">${esc(sh.closeNote)}</div>` : ''}</td>
+          <td class="actions">${!sh.closeAt && sh.by !== who() && can('allRecap') ? `<button class="btn btn-sm" data-force="${sh.id}" title="Tutup shift kasir lain">Tutup</button>` : ''}<button class="btn btn-sm" data-print="${sh.id}">🧾 Cetak</button></td></tr>`; }).join('')}</tbody></table></div>`
+        : '<div class="empty">Belum ada shift. Buka shift di awal jaga, tutup di akhir jaga untuk menghitung uang laci.</div>'}
+      <div class="form-actions"><button class="btn" data-close>Tutup</button></div></div>`, (root) => {
+      if ($('#shOpen', root)) $('#shOpen', root).onclick = () => openShiftModal();
+      if ($('#shClose', root)) $('#shClose', root).onclick = () => closeShiftModal();
+      if ($('#shDrawer', root)) $('#shDrawer', root).onclick = () => drawerModal();
+      $('#shBox', root).addEventListener('click', (e) => {
+        const b = e.target.closest('[data-print],[data-force]');
+        if (!b) return;
+        const sh = state.shifts.find((x) => x.id === (b.dataset.print || b.dataset.force));
+        if (b.dataset.print) printReceipt(shiftReportHTML(sh));
+        else closeShiftModal(sh);
+      });
+    }, true);
   }
 
   /** Rekap kasir harian (tutup kasir), bisa dicetak di kertas thermal. */
@@ -5012,6 +5254,7 @@
             <div><label>&nbsp;</label><label style="display:flex;gap:8px;align-items:center;color:var(--text);margin:0"><input type="checkbox" name="receiptLogo" ${s.receiptLogo ? 'checked' : ''} style="width:auto">Tampilkan logo di struk</label></div>
             <div class="full"><label>Catatan kaki struk</label><textarea name="receiptFooter" rows="2">${esc(s.receiptFooter)}</textarea></div>
             <div class="full"><label style="display:flex;gap:8px;align-items:center;color:var(--text)"><input type="checkbox" name="autoPrintReceipt" ${s.autoPrintReceipt ? 'checked' : ''} style="width:auto">Langsung buka jendela cetak setelah pembayaran</label></div>
+            <div class="full"><label style="display:flex;gap:8px;align-items:center;color:var(--text)"><input type="checkbox" name="requireShift" ${s.requireShift ? 'checked' : ''} style="width:auto">Wajib buka shift (modal laci) sebelum transaksi di kasir</label></div>
             <div class="full muted" style="font-size:12px">Saat mencetak, pilih printer thermal Anda dan atur <strong>margin: tidak ada</strong>. Ukuran kertas otomatis mengikuti lebar di atas.</div>
             <div class="full form-actions"><button type="button" class="btn" id="testReceipt">Cetak Struk Uji</button><button class="btn btn-primary">Simpan</button></div>
           </form>
@@ -5097,7 +5340,7 @@
     $('#receipt').onsubmit = (e) => {
       e.preventDefault();
       const fd = Object.fromEntries(new FormData(e.target));
-      Object.assign(s, { receiptWidth: Number(fd.receiptWidth), receiptLogo: !!fd.receiptLogo, receiptFooter: fd.receiptFooter.trim(), autoPrintReceipt: !!fd.autoPrintReceipt });
+      Object.assign(s, { receiptWidth: Number(fd.receiptWidth), receiptLogo: !!fd.receiptLogo, receiptFooter: fd.receiptFooter.trim(), autoPrintReceipt: !!fd.autoPrintReceipt, requireShift: !!fd.requireShift });
       save(); render(); toast('Pengaturan struk disimpan');
     };
     $('#testReceipt').onclick = () => {

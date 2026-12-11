@@ -9,6 +9,7 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 |---|---|
 | **Dashboard** | Saldo kas, penjualan & laba bulan ini, nilai persediaan, grafik arus kas 6 bulan, peringatan stok menipis |
 | **Data Barang** | Tambah/edit/hapus barang (SKU, kategori, satuan, harga beli/jual, margin, stok minimum), filter, export CSV, **impor massal dari Excel/Google Sheets/CSV** dengan pratinjau |
+| **Shift Kasir & Laci** | Buka shift dengan modal awal, catat uang diambil/ditambah ke laci, tutup shift dengan hitung uang per pecahan; selisih lebih/kurang otomatis, laporan shift thermal, dan riwayat shift per kasir |
 | **Promo Otomatis** | Diskon % atau potongan Rp per barang/kategori, beli X gratis Y, dan diskon belanja minimal; bisa dijadwalkan per tanggal, hari, dan jam, atau memakai kode voucher. Diterapkan otomatis di kasir dan tercatat di struk serta laporan |
 | **Rencana Belanja** | Usulan pembelian ulang otomatis dari stok minimum dan rata-rata penjualan (dikurangi retur); dikelompokkan per pemasok, lalu langsung jadi faktur pembelian, pesanan WhatsApp, atau daftar pesanan cetak |
 | **Satuan Bertingkat** | Satu barang bisa dijual/dibeli per pcs, pak, dus, dll. dengan harga & barcode sendiri; stok tetap dalam satuan dasar dan dikonversi otomatis (kasir, faktur, retur, opname); stok ditampilkan juga dalam satuan besar (mis. 16 dus 18 pcs) |
@@ -99,6 +100,27 @@ Ada di **Laporan**, mengikuti periode yang dipilih.
 - **Jam ramai**, untuk mengatur jadwal kasir atau promo happy hour.
 
 Angkanya sudah bersih dari diskon, promo, dan retur, jadi totalnya sama dengan laporan laba rugi.
+
+## Shift Kasir & Hitung Uang Laci
+
+1. **Buka shift.** Di Kasir, klik **▶ Buka Shift** dan isi modal awal di laci (uang kembalian). Kalau shift sebelumnya menyisakan uang di laci, jumlahnya terisi otomatis.
+   - Di **Pengaturan → Struk**, centang *Wajib buka shift* agar kasir tidak bisa menerima pembayaran sebelum shift dibuka.
+2. **Selama shift:** semua transaksi kas hari itu oleh kasir tersebut ikut dihitung, yaitu:
+   - penjualan
+   - pelunasan piutang
+   - uang retur
+   - pengeluaran tunai di Kas & Keuangan
+3. **Laci (💵):** catat uang yang **diambil** dari laci (mis. setor ke pemilik/brankas) atau **ditambah** ke laci (mis. tukar uang kecil). Ini hanya perpindahan uang, jadi tidak dihitung sebagai pemasukan atau pengeluaran.
+4. **Tutup shift (🟢 Shift → Tutup Shift Saya):**
+   - Hitung uang per pecahan (Rp 100.000 sampai koin 100), atau isi totalnya langsung.
+   - Aplikasi menampilkan uang yang **seharusnya** ada, hasil hitung, dan **selisih** (Pas / Lebih / Kurang).
+   - Kalau ada selisih, catatan wajib diisi. Selisih bisa langsung dicatat ke Kas & Keuangan (kategori *Selisih Kas*) agar saldo kas sesuai uang yang ada.
+   - Isi uang yang **disisakan** untuk shift berikutnya; sisanya tercatat sebagai **disetor**.
+   - Pembayaran non-tunai (QRIS/Transfer/Kartu) ditampilkan untuk dicocokkan dengan mesin EDC atau aplikasi.
+5. Laporan shift dicetak di kertas thermal, lengkap dengan rincian pecahan dan tanda tangan kasir & supervisor.
+6. **Riwayat shift:**
+   - Pemilik/admin melihat shift semua kasir dan bisa menutup shift kasir lain.
+   - Kasir hanya melihat shift miliknya.
 
 ## Promo Otomatis (Kasir)
 

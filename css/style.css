@@ -414,3 +414,20 @@ label.chip { margin: 0; font-weight: 400; }
 .viz-tip-row { display: flex; align-items: center; gap: 6px; line-height: 1.6; }
 .viz-tip-row strong { font-variant-numeric: tabular-nums; }
 .viz-tip-row span:last-child { color: var(--muted); }
+
+/* Shift kasir */
+.shift-on { border-color: #16a34a; color: #15803d; }
+.drawer-now { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; background: var(--bg); border-radius: 10px; padding: 12px 14px; }
+.shift-close { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+@media (max-width: 760px) { .shift-close { grid-template-columns: 1fr; } }
+.denoms { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; }
+.denoms label { display: grid; grid-template-columns: 82px 1fr; grid-template-rows: auto auto; align-items: center; gap: 0 8px; margin: 0; font-weight: 400; color: var(--text); }
+.denoms label span { font-size: 13px; }
+.denoms label input { padding: 6px 8px; }
+.denoms small { grid-column: 2; font-size: 11px; color: var(--muted); min-height: 0; }
+.shift-result { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-top: 14px; padding: 12px 14px; border-radius: 10px; background: var(--bg); }
+.shift-result > div { display: flex; flex-direction: column; }
+.shift-result strong { font-size: 18px; }
+.res-ok strong { color: var(--success); }
+.res-over strong { color: var(--warning); }
+.res-short strong { color: var(--danger); }
