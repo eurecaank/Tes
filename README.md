@@ -8,7 +8,7 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 | Modul | Isi |
 |---|---|
 | **Dashboard** | Saldo kas, penjualan & laba bulan ini, nilai persediaan, grafik arus kas 6 bulan, peringatan stok menipis |
-| **Data Barang** | Tambah/edit/hapus barang (SKU, kategori, satuan, harga beli/jual, margin, stok minimum), filter, export CSV |
+| **Data Barang** | Tambah/edit/hapus barang (SKU, kategori, satuan, harga beli/jual, margin, stok minimum), filter, export CSV, **impor massal dari Excel/Google Sheets/CSV** dengan pratinjau |
 | **Harga Grosir** | Harga bertingkat per barang (mis. ≥10 pcs Rp 3.300, ≥40 pcs Rp 3.100). Harga otomatis menyesuaikan jumlah di kasir & form penjualan, saran "+X lagi dapat harga grosir", tanda grosir & total hemat di keranjang, struk, dan struk WhatsApp |
 | **Gudang** | Banyak gudang/toko/cabang: stok tiap barang dicatat per lokasi, nilai persediaan per gudang, matriks stok barang × gudang (klik angka untuk penyesuaian), gudang default & gudang kasir |
 | **Transfer Stok** | Pindahkan barang antar gudang dengan nomor otomatis (TRF-YYYYMM-0001), cek stok di gudang asal, isi otomatis barang yang menipis di tujuan, cetak surat jalan, batalkan transfer |
@@ -57,6 +57,23 @@ Tanpa pengguna, aplikasi terbuka seperti biasa. Untuk mengaktifkan login:
 - Setelah 5 kali PIN salah, layar kunci menunggu 30 detik.
 
 > Catatan: login ini membatasi akses karyawan di perangkat bersama. Data tetap tersimpan di browser, sehingga orang yang paham teknis dan menguasai perangkat tetap bisa membuka datanya. Lakukan backup berkala.
+
+## Impor Barang dari Excel / CSV
+
+1. **Data Barang → ⬆ Impor**. Klik *Unduh template* jika perlu contoh.
+2. Di Excel atau Google Sheets, blok tabel **beserta baris judulnya**, salin (Ctrl+C), lalu tempel di kotak impor. Bisa juga memilih file CSV.
+   - Pemisah koma, titik-koma (CSV Excel Indonesia), atau Tab terdeteksi otomatis.
+   - File `.xlsx` cukup disalin-tempel, atau disimpan dulu sebagai CSV.
+3. Judul kolom dikenali otomatis, urutannya bebas: `SKU/Kode`, `Nama`, `Kategori`, `Satuan`, `Harga Beli/Modal`, `Harga Jual`, `Stok`, `Stok Minimum`, `Barcode`, `Harga Grosir`, serta `Stok <nama gudang>`.
+   - Angka boleh ditulis `Rp 3.500`, `3.500`, `3500`, atau `14.500,50`.
+   - Harga grosir ditulis `10=3300; 40=3100`.
+4. Periksa **pratinjau**. Setiap baris berstatus *Baru*, *Perbarui*, *Lewati*, atau *Error*, lengkap dengan alasannya. Baris error tidak ikut diimpor.
+5. Aturan pencocokan:
+   - Barang dicocokkan lewat SKU, atau lewat nama jika SKU kosong.
+   - Barang yang sudah ada bisa **diperbarui** (hanya sel yang diisi yang mengubah data) atau **dilewati**.
+   - SKU kosong untuk barang baru dibuat otomatis.
+6. **Stok** hanya dipakai sebagai stok awal barang baru, dan masuk ke gudang yang dipilih atau ke kolom stok per gudang. Untuk barang yang sudah ada, ubah stok lewat **Stok Opname** supaya selisihnya tercatat.
+7. File hasil **Export CSV** bisa diedit lalu diimpor kembali. Cara ini praktis untuk mengubah banyak harga sekaligus.
 
 ## Harga Grosir
 

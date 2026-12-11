@@ -352,3 +352,8 @@ nav a[hidden], .nav-group[hidden] { display: none !important; }
 .tier-note { font-size: 11px; color: var(--muted); margin-top: 2px; }
 .cart-name s { color: var(--muted); }
 .tier-ok { display: block; font-size: 11px; color: #15803d; }
+
+/* Impor barang */
+.import-src textarea { width: 100%; font-family: ui-monospace, monospace; font-size: 12px; }
+.import-sum { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; }
+tr.row-err td { background: #fef2f2; }

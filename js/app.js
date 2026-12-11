@@ -968,6 +968,7 @@
         <select id="stockFilter"><option value="">Semua stok</option><option value="low">Stok menipis</option><option value="out">Stok habis</option></select>
         ${multiWh() ? `<select id="whf"><option value="">Semua gudang</option>${warehouses().map((w) => `<option value="${w.id}">${esc(w.name)}</option>`).join('')}</select>` : ''}
         <span class="spacer"></span>
+        <button class="btn" id="importBtn">⬆ Impor</button>
         <button class="btn" id="exportBtn">⬇ Export CSV</button>
         <button class="btn btn-primary" id="addBtn">+ Tambah Barang</button>
       </div>
@@ -1006,9 +1007,10 @@
     draw();
     ['q', 'cat', 'stockFilter', 'whf'].forEach((id) => $('#' + id) && $('#' + id).addEventListener('input', draw));
     $('#addBtn').onclick = () => productForm();
+    $('#importBtn').onclick = () => importModal();
     $('#exportBtn').onclick = () => {
       const whs = multiWh() ? warehouses() : [];
-      const rows = [['SKU', 'Barcode', 'Nama', 'Kategori', 'Satuan', 'Harga Beli', 'Harga Jual', 'Stok Total', ...whs.map((w) => 'Stok ' + w.name), 'Stok Minimum', 'Nilai Stok']];
+      const rows = [['SKU', 'Barcode', 'Nama', 'Kategori', 'Satuan', 'Harga Beli', 'Harga Jual', 'Stok Total', ...whs.map((w) => 'Stok ' + w.name), 'Stok Minimum', 'Nilai Stok', 'Harga Grosir']];
       state.products.forEach((p) => rows.push([p.sku, p.barcode || '', p.name, p.category, p.unit, p.buyPrice, p.sellPrice, p.stock, ...whs.map((w) => stockAt(p, w.id)), p.minStock, p.stock * p.buyPrice, tiersOf(p).map((t) => t.min + '=' + t.price).join('; ')]));
       downloadFile('data-barang.csv', toCSV(rows), 'text/csv');
     };
@@ -1027,6 +1029,253 @@
         save(); render(); toast('Barang dihapus');
       }
     };
+  }
+
+  // =========================================================
+  // IMPOR BARANG (CSV / tempel dari Excel / Google Sheets)
+  // =========================================================
+  /** CSV/TSV sederhana dengan tanda kutip; pemisah dideteksi dari baris pertama (Tab, ; atau ,). */
+  function parseTable(text) {
+    text = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+    const first = text.split('\n').find((l) => l.trim()) || '';
+    const count = (ch) => first.split(ch).length - 1;
+    const sep = count('\t') ? '\t' : count(';') > count(',') ? ';' : ',';
+    const rows = [];
+    let row = [], cell = '', q = false;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (q) {
+        if (c === '"' && text[i + 1] === '"') { cell += '"'; i++; }
+        else if (c === '"') q = false;
+        else cell += c;
+      } else if (c === '"' && cell === '') q = true;
+      else if (c === sep) { row.push(cell); cell = ''; }
+      else if (c === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; }
+      else cell += c;
+    }
+    row.push(cell); rows.push(row);
+    return { sep, rows: rows.map((r) => r.map((x) => x.trim())).filter((r) => r.some((x) => x !== '')) };
+  }
+  /** Angka gaya Indonesia atau internasional: "Rp 3.500", "3.500,50", "3500.5", "1,250". '' → null. */
+  function parseAmount(v) {
+    let t = String(v ?? '').replace(/rp\.?/i, '').replace(/[\s\u00a0]/g, '');
+    if (!t) return null;
+    const neg = /^-|^\(.*\)$/.test(t);
+    t = t.replace(/[()\-]/g, '');
+    const hasDot = t.includes('.'), hasComma = t.includes(',');
+    if (hasDot && hasComma) {
+      const dec = t.lastIndexOf('.') > t.lastIndexOf(',') ? '.' : ',';
+      t = t.split(dec === '.' ? ',' : '.').join('').replace(dec, '.');
+    } else if (hasComma) t = /^\d{1,3}(,\d{3})+$/.test(t) ? t.replace(/,/g, '') : t.replace(',', '.');
+    else if (hasDot) t = /^\d{1,3}(\.\d{3})+$/.test(t) ? t.replace(/\./g, '') : t;
+    const n = Number(t);
+    return isNaN(n) ? NaN : neg ? -n : n;
+  }
+  const IMPORT_COLS = {
+    sku: ['sku', 'kode', 'kodebarang', 'kodebrg', 'code', 'kodeproduk'],
+    barcode: ['barcode', 'ean', 'kodebarcode'],
+    name: ['nama', 'namabarang', 'barang', 'name', 'produk', 'namaproduk', 'item'],
+    category: ['kategori', 'category', 'jenis', 'golongan', 'kelompok'],
+    unit: ['satuan', 'unit', 'uom'],
+    buyPrice: ['hargabeli', 'modal', 'hargamodal', 'hpp', 'hargapokok', 'buyprice', 'cost'],
+    sellPrice: ['hargajual', 'harga', 'hargaeceran', 'sellprice', 'price'],
+    stock: ['stok', 'stokawal', 'stoktotal', 'qty', 'jumlah', 'stock'],
+    minStock: ['stokminimum', 'minimum', 'minstok', 'stokmin', 'minstock', 'minimal'],
+    tiers: ['hargagrosir', 'grosir', 'tiers'],
+  };
+  const LABELS = { sku: 'SKU', barcode: 'Barcode', name: 'Nama', category: 'Kategori', unit: 'Satuan', buyPrice: 'Harga Beli', sellPrice: 'Harga Jual', stock: 'Stok', minStock: 'Stok Minimum', tiers: 'Harga Grosir' };
+  const normHead = (h) => h.toLowerCase().replace(/[^a-z0-9]/g, '');
+  function mapColumns(header) {
+    const map = {}, whCols = {};
+    header.forEach((h, i) => {
+      const k = normHead(h);
+      const w = warehouses().find((x) => k === 'stok' + normHead(x.name) || k === 'stok' + normHead(x.code || ''));
+      if (w) { whCols[w.id] = i; return; }
+      for (const f in IMPORT_COLS) if (map[f] === undefined && IMPORT_COLS[f].includes(k)) { map[f] = i; return; }
+    });
+    return { map, whCols };
+  }
+  /** Analisis baris impor: tiap baris → { status: new|update|skip|error, msg, data }. */
+  function analyzeImport(rows, opts) {
+    const { map, whCols } = mapColumns(rows[0]);
+    const bySku = new Map(state.products.map((p) => [p.sku.toLowerCase(), p]));
+    const byName = new Map(state.products.map((p) => [p.name.toLowerCase(), p]));
+    const seenSku = new Set(), seenBarcode = new Map();
+    let autoNo = state.products.length;
+    const out = rows.slice(1).map((r, idx) => {
+      const get = (f) => (map[f] === undefined ? '' : (r[map[f]] || '').trim());
+      const res = { line: idx + 2, raw: r, warn: [] };
+      const err = (m) => Object.assign(res, { status: 'error', msg: m });
+      const sku = get('sku'), name = get('name');
+      if (!sku && !name) return err('SKU dan nama kosong');
+      const exist = (sku && bySku.get(sku.toLowerCase())) || (!sku && byName.get(name.toLowerCase())) || null;
+      const key = (sku || name).toLowerCase();
+      if (seenSku.has(key)) return err('Duplikat di file (baris sebelumnya sudah memakai ' + (sku ? 'SKU' : 'nama') + ' ini)');
+      seenSku.add(key);
+      const nums = {};
+      for (const f of ['buyPrice', 'sellPrice', 'stock', 'minStock']) {
+        const v = parseAmount(get(f));
+        if (Number.isNaN(v)) return err(`${LABELS[f]} "${get(f)}" bukan angka`);
+        if (v !== null && v < 0) return err(`${LABELS[f]} tidak boleh minus`);
+        nums[f] = v;
+      }
+      const whStock = {};
+      for (const wid in whCols) {
+        const v = parseAmount(r[whCols[wid]] || '');
+        if (Number.isNaN(v) || (v !== null && v < 0)) return err(`Stok ${whName(wid)} tidak valid`);
+        if (v) whStock[wid] = v;
+      }
+      let tiers = null;
+      if (get('tiers')) {
+        tiers = [];
+        for (const part of get('tiers').split(/[;|]/).map((x) => x.trim()).filter(Boolean)) {
+          const m = part.match(/^(?:≥|>=)?\s*([\d.,]+)\s*[=:]\s*(?:rp\.?\s*)?([\d.,]+)$/i);
+          if (!m) return err(`Format harga grosir "${part}" salah (contoh: 10=3300; 40=3100)`);
+          tiers.push({ min: parseAmount(m[1]), price: parseAmount(m[2]) });
+        }
+        tiers.sort((a, b) => a.min - b.min);
+      }
+      const barcode = get('barcode');
+      if (barcode) {
+        const other = state.products.find((p) => p.barcode === barcode && p !== exist);
+        if (other) return err(`Barcode dipakai barang lain (${other.name})`);
+        if (seenBarcode.has(barcode)) return err(`Barcode sama dengan baris ${seenBarcode.get(barcode)}`);
+        seenBarcode.set(barcode, res.line);
+      }
+      const sell = nums.sellPrice ?? (exist ? exist.sellPrice : 0);
+      if (tiers) { const tp = tierProblem(tiers, sell); if (tp) return err(tp); }
+      if (exist) {
+        if (opts.existing === 'skip') return Object.assign(res, { status: 'skip', msg: 'Sudah ada (' + exist.sku + '), dilewati', product: exist });
+        const data = {};
+        if (name && name !== exist.name) data.name = name;
+        if (barcode) data.barcode = barcode;
+        if (get('category')) data.category = get('category');
+        if (get('unit')) data.unit = get('unit');
+        ['buyPrice', 'sellPrice', 'minStock'].forEach((f) => { if (nums[f] !== null && nums[f] !== exist[f]) data[f] = nums[f]; });
+        if (data.category === exist.category) delete data.category;
+        if (data.unit === exist.unit) delete data.unit;
+        if (data.barcode === (exist.barcode || '')) delete data.barcode;
+        if (tiers && JSON.stringify(tiers) !== JSON.stringify(tiersOf(exist))) data.tiers = tiers;
+        if (nums.stock !== null || Object.keys(whStock).length) res.warn.push('stok diabaikan (pakai Stok Opname)');
+        const changed = Object.keys(data);
+        if (!changed.length) return Object.assign(res, { status: 'skip', msg: 'Tidak ada perubahan', product: exist });
+        return Object.assign(res, { status: 'update', product: exist, data, msg: 'Ubah: ' + changed.map((f) => (LABELS[f] || f).toLowerCase()).join(', ') });
+      }
+      if (!name) return err('Nama barang wajib untuk barang baru');
+      if (nums.sellPrice !== null && nums.buyPrice !== null && nums.sellPrice < nums.buyPrice) res.warn.push('harga jual di bawah modal');
+      if (!nums.sellPrice) res.warn.push('harga jual 0');
+      let newSku = sku;
+      if (!newSku) { do { newSku = 'BRG-' + pad(++autoNo); } while (bySku.has(newSku.toLowerCase())); bySku.set(newSku.toLowerCase(), true); }
+      const stocks = Object.keys(whStock).length ? whStock : nums.stock ? { [opts.warehouseId]: nums.stock } : {};
+      return Object.assign(res, {
+        status: 'new', msg: 'Barang baru' + (sku ? '' : ' (SKU otomatis ' + newSku + ')'),
+        data: { sku: newSku, barcode, name, category: get('category'), unit: get('unit') || 'pcs', buyPrice: nums.buyPrice || 0, sellPrice: nums.sellPrice || 0,
+          minStock: nums.minStock ?? 5, tiers: tiers || [] }, stocks,
+      });
+    });
+    return { map, whCols, rows: out };
+  }
+  function commitImport(an) {
+    let created = 0, updated = 0;
+    an.rows.forEach((r) => {
+      if (r.status === 'new') {
+        const np = Object.assign({ id: uid(), stock: 0, stocks: {} }, r.data);
+        state.products.push(np);
+        Object.entries(r.stocks).forEach(([wh, q]) => { changeStock(np, wh, q); addMovement(np.id, 'in', q, today(), '', 'Stok awal (impor)', wh); });
+        created++;
+      } else if (r.status === 'update') { Object.assign(r.product, r.data); updated++; }
+    });
+    logAct(`Impor barang: ${created} baru, ${updated} diperbarui`);
+    return { created, updated };
+  }
+  function importTemplate() {
+    downloadFile('template-impor-barang.csv', '\uFEFF' + toCSV([
+      ['SKU', 'Barcode', 'Nama', 'Kategori', 'Satuan', 'Harga Beli', 'Harga Jual', 'Stok', 'Stok Minimum', 'Harga Grosir'],
+      ['BRG-0101', '8991234567890', 'Contoh Mie Goreng', 'Makanan', 'pcs', '2800', '3500', '100', '20', '10=3300; 40=3100'],
+      ['', '', 'Contoh Gula 1kg (SKU otomatis)', 'Sembako', 'kg', '14.500', '17.000', '25', '5', ''],
+    ]), 'text/csv');
+  }
+
+  function importModal() {
+    openModal('Impor Data Barang', `
+      <div class="import-src">
+        <div>
+          <p style="margin-top:0">1. Siapkan data di Excel / Google Sheets dengan baris pertama berisi judul kolom, misalnya
+            <code>SKU, Nama, Kategori, Satuan, Harga Beli, Harga Jual, Stok, Stok Minimum, Barcode, Harga Grosir</code>.
+            Urutan bebas; kolom yang tidak ada boleh dihilangkan. <a href="#" id="tplBtn">Unduh template</a></p>
+          <p>2. <strong>Salin (Ctrl+C) tabelnya lalu tempel di sini</strong>, atau pilih file CSV.</p>
+        </div>
+        <textarea id="impText" rows="6" placeholder="Tempel data dari Excel / Google Sheets di sini (termasuk baris judul)…"></textarea>
+        <div class="toolbar mt">
+          <label class="btn" style="margin:0;color:var(--text)">📄 Pilih file CSV<input type="file" id="impFile" accept=".csv,.tsv,.txt,text/csv" hidden></label>
+          <span class="muted" style="font-size:12px">File Excel (.xlsx): buka di Excel → <em>Simpan Sebagai → CSV</em>, atau cukup salin-tempel.</span>
+        </div>
+      </div>
+      <div id="impOpts" class="form-grid mt" hidden>
+        <div><label>Jika SKU sudah ada</label><select id="impExisting"><option value="update">Perbarui data (harga, nama, dll.)</option><option value="skip">Lewati</option></select></div>
+        ${whSelect('impWh', defaultWh(), 'Stok awal barang baru masuk ke')}
+      </div>
+      <div id="impPreview" class="mt"></div>
+      <div class="form-actions"><button class="btn" data-close>Batal</button><button class="btn btn-primary" id="impGo" disabled>⬆ Impor</button></div>`,
+    (root) => {
+      let parsed = null, an = null;
+      const preview = () => {
+        const box = $('#impPreview', root);
+        $('#impGo', root).disabled = true;
+        if (!parsed || parsed.rows.length < 2) { $('#impOpts', root).hidden = true; box.innerHTML = parsed ? '<div class="empty">Butuh baris judul dan minimal satu baris data.</div>' : ''; return; }
+        an = analyzeImport(parsed.rows, { existing: $('#impExisting', root).value, warehouseId: ($('[name=impWh]', root) || {}).value || defaultWh() });
+        $('#impOpts', root).hidden = false;
+        const found = Object.keys(an.map);
+        if (an.map.name === undefined && an.map.sku === undefined) { box.innerHTML = `<div class="empty">Kolom <strong>Nama</strong> atau <strong>SKU</strong> tidak ditemukan di baris judul.<br><span class="muted">Judul terbaca: ${esc(parsed.rows[0].join(' | '))}</span></div>`; return; }
+        const c = (st) => an.rows.filter((r) => r.status === st).length;
+        const unknown = parsed.rows[0].filter((h, i) => h && !Object.values(an.map).includes(i) && !Object.values(an.whCols).includes(i));
+        const badge = { new: ['Baru', 'badge-green'], update: ['Perbarui', 'badge-blue'], skip: ['Lewati', 'badge-gray'], error: ['Error', 'badge-red'] };
+        box.innerHTML = `
+          <div class="import-sum">
+            <span class="badge badge-green">${c('new')} baru</span><span class="badge badge-blue">${c('update')} diperbarui</span>
+            <span class="badge badge-gray">${c('skip')} dilewati</span><span class="badge badge-red">${c('error')} error</span>
+            <span class="muted" style="font-size:12px">Kolom dikenali: ${found.map((f) => LABELS[f]).concat(Object.keys(an.whCols).map((w) => 'Stok ' + whName(w))).join(', ')}${unknown.length ? ` · diabaikan: ${esc(unknown.join(', '))}` : ''}</span>
+          </div>
+          <div class="table-wrap" style="max-height:42vh;overflow:auto"><table>
+            <thead><tr><th>Baris</th><th>Status</th><th>SKU</th><th>Nama</th><th class="num">Harga Beli</th><th class="num">Harga Jual</th><th class="num">Stok</th><th>Keterangan</th></tr></thead>
+            <tbody>${an.rows.slice(0, 300).map((r) => {
+              const d = r.data || {}, p = r.product || {};
+              const st = r.stocks ? Object.values(r.stocks).reduce((a, b) => a + b, 0) : null;
+              return `<tr class="${r.status === 'error' ? 'row-err' : ''}"><td>${r.line}</td><td><span class="badge ${badge[r.status][1]}">${badge[r.status][0]}</span></td>
+                <td>${esc(d.sku || p.sku || (an.map.sku !== undefined ? r.raw[an.map.sku] || '' : ''))}</td><td>${esc(d.name || p.name || (r.raw[an.map.name] || ''))}</td>
+                <td class="num">${d.buyPrice !== undefined ? rupiah(d.buyPrice) : ''}</td><td class="num">${d.sellPrice !== undefined ? rupiah(d.sellPrice) : ''}</td>
+                <td class="num">${st ? fmtNum(st) : ''}</td>
+                <td style="white-space:normal;font-size:12px">${esc(r.msg || '')}${r.warn.length ? ` <span class="text-red">· ${esc(r.warn.join(' · '))}</span>` : ''}</td></tr>`;
+            }).join('')}</tbody>
+          </table></div>
+          ${an.rows.length > 300 ? `<div class="muted" style="font-size:12px">Menampilkan 300 dari ${an.rows.length} baris.</div>` : ''}
+          ${c('error') ? '<div class="muted" style="font-size:12px;margin-top:6px">Baris error tidak ikut diimpor. Perbaiki di Excel lalu tempel ulang, atau lanjutkan tanpa baris tersebut.</div>' : ''}`;
+        const n = c('new') + c('update');
+        $('#impGo', root).disabled = !n;
+        $('#impGo', root).textContent = n ? `⬆ Impor ${n} barang` : '⬆ Impor';
+      };
+      const load = (text) => { parsed = text.trim() ? parseTable(text) : null; preview(); };
+      $('#tplBtn', root).onclick = (e) => { e.preventDefault(); importTemplate(); };
+      $('#impText', root).addEventListener('input', (e) => load(e.target.value));
+      $('#impFile', root).onchange = (e) => {
+        const f = e.target.files[0];
+        if (!f) return;
+        const rd = new FileReader();
+        rd.onload = () => { $('#impText', root).value = rd.result; load(rd.result); };
+        rd.readAsText(f);
+      };
+      $('#impExisting', root).onchange = preview;
+      if ($('[name=impWh]', root)) $('[name=impWh]', root).onchange = preview;
+      $('#impGo', root).onclick = () => {
+        if (!an) return;
+        const errs = an.rows.filter((r) => r.status === 'error').length;
+        if (errs && !confirm(`${errs} baris error akan dilewati. Lanjutkan impor?`)) return;
+        const res = commitImport(an);
+        save(); closeModal(); render();
+        toast(`Impor selesai: ${res.created} barang baru, ${res.updated} diperbarui`);
+      };
+      $('#impText', root).focus();
+    }, true);
   }
 
   function productForm(p) {
