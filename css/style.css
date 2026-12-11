@@ -357,3 +357,11 @@ nav a[hidden], .nav-group[hidden] { display: none !important; }
 .import-src textarea { width: 100%; font-family: ui-monospace, monospace; font-size: 12px; }
 .import-sum { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; }
 tr.row-err td { background: #fef2f2; }
+
+/* Satuan bertingkat */
+.pos-units { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
+.unit-chip { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: #eef2ff; color: #3730a3; border: 1px solid #c7d2fe; }
+.unit-chip:hover { background: #c7d2fe; }
+.unit-sel { width: auto; padding: 1px 4px; font-size: 12px; height: auto; display: inline-block; }
+.qty-unit { display: flex; gap: 4px; justify-content: flex-end; }
+.qty-unit select { width: auto; }

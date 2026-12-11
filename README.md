@@ -9,6 +9,7 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 |---|---|
 | **Dashboard** | Saldo kas, penjualan & laba bulan ini, nilai persediaan, grafik arus kas 6 bulan, peringatan stok menipis |
 | **Data Barang** | Tambah/edit/hapus barang (SKU, kategori, satuan, harga beli/jual, margin, stok minimum), filter, export CSV, **impor massal dari Excel/Google Sheets/CSV** dengan pratinjau |
+| **Satuan Bertingkat** | Satu barang bisa dijual/dibeli per pcs, pak, dus, dll. dengan harga & barcode sendiri; stok tetap dalam satuan dasar dan dikonversi otomatis (kasir, faktur, retur, opname); stok ditampilkan juga dalam satuan besar (mis. 16 dus 18 pcs) |
 | **Harga Grosir** | Harga bertingkat per barang (mis. ≥10 pcs Rp 3.300, ≥40 pcs Rp 3.100). Harga otomatis menyesuaikan jumlah di kasir & form penjualan, saran "+X lagi dapat harga grosir", tanda grosir & total hemat di keranjang, struk, dan struk WhatsApp |
 | **Gudang** | Banyak gudang/toko/cabang: stok tiap barang dicatat per lokasi, nilai persediaan per gudang, matriks stok barang × gudang (klik angka untuk penyesuaian), gudang default & gudang kasir |
 | **Transfer Stok** | Pindahkan barang antar gudang dengan nomor otomatis (TRF-YYYYMM-0001), cek stok di gudang asal, isi otomatis barang yang menipis di tujuan, cetak surat jalan, batalkan transfer |
@@ -74,6 +75,22 @@ Tanpa pengguna, aplikasi terbuka seperti biasa. Untuk mengaktifkan login:
    - SKU kosong untuk barang baru dibuat otomatis.
 6. **Stok** hanya dipakai sebagai stok awal barang baru, dan masuk ke gudang yang dipilih atau ke kolom stok per gudang. Untuk barang yang sudah ada, ubah stok lewat **Stok Opname** supaya selisihnya tercatat.
 7. File hasil **Export CSV** bisa diedit lalu diimpor kembali. Cara ini praktis untuk mengubah banyak harga sekaligus.
+
+## Satuan Bertingkat (pcs / pak / dus)
+
+1. **Data Barang → Edit**. *Satuan* di atas adalah **satuan dasar** (satuan terkecil, mis. pcs), dan stok selalu dihitung dalam satuan ini.
+2. Di bagian **Satuan Lain**, klik **+ Satuan** lalu isi nama (mis. *dus*), isi per satuan (mis. *40* pcs), harga jual per dus (kosong = 40 × harga eceran), dan barcode dus (opsional).
+3. **Kasir**:
+   - Klik **+dus** di kartu barang, atau scan barcode dus.
+   - Satuan bisa diganti lewat pilihan satuan di keranjang.
+   - Stok dicek dalam satuan dasar, misalnya 2 dus = 80 pcs.
+4. **Penjualan/Pembelian**:
+   - Pilih satuan di setiap baris.
+   - Harga otomatis mengikuti satuannya: harga dus untuk penjualan, harga modal × isi untuk pembelian.
+   - Membeli per dus otomatis memperbarui harga modal rata-rata per pcs.
+5. Retur mengikuti satuan di faktur asal. Scan barcode dus saat **Stok Opname** menambah hitungan sebanyak isinya.
+6. Harga grosir bertingkat berlaku untuk satuan dasar. Satuan besar memakai harganya sendiri.
+7. Daftar barang menampilkan stok dalam satuan besar juga (mis. *658 pcs = 16 dus 18 pcs*). Mutasi stok dicatat dalam satuan dasar beserta keterangan satuan aslinya.
 
 ## Harga Grosir
 
