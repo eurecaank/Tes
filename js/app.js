@@ -847,6 +847,27 @@
   }
 
   // ---------- Router ----------
+  // ---------- PWA & backup ----------
+  const app = { installEvt: null, swReady: false, persisted: null };
+  const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  async function installApp() {
+    if (app.installEvt) {
+      app.installEvt.prompt();
+      const r = await app.installEvt.userChoice.catch(() => ({}));
+      if (r.outcome === 'accepted') { app.installEvt = null; $('#installBtn').hidden = true; }
+      return;
+    }
+    toast(isIOS() ? 'Di Safari: ketuk tombol Bagikan (⬆), lalu pilih "Tambah ke Layar Utama".' : 'Buka menu browser (⋮), lalu pilih "Instal aplikasi" atau "Tambahkan ke layar utama".');
+  }
+  const BACKUP_KEY = STORAGE_KEY + '-lastBackup';
+  const lastBackup = () => localStorage.getItem(BACKUP_KEY) || '';
+  const dataBytes = () => new Blob([localStorage.getItem(STORAGE_KEY) || '']).size;
+  const fmtBytes = (b) => (b >= 1048576 ? (b / 1048576).toLocaleString('id-ID', { maximumFractionDigits: 1 }) + ' MB' : Math.ceil(b / 1024).toLocaleString('id-ID') + ' KB');
+  /** Hari sejak backup terakhir; null bila belum pernah. */
+  const backupAge = () => (lastBackup() ? daysBetween(lastBackup().slice(0, 10), today()) : null);
+  const hasBusinessData = () => state.sales.length + state.purchases.length + state.transactions.length > 0;
+
   const pages = {
     dashboard: { title: 'Dashboard', render: renderDashboard },
     produk: { title: 'Data Barang', render: renderProducts },
@@ -938,7 +959,10 @@
       .filter((x) => x.d.dueDate).sort((a, b) => a.d.dueDate.localeCompare(b.d.dueDate)).slice(0, 6);
     const recent = [...state.transactions].sort((a, b) => (b.date + b.id).localeCompare(a.date + a.id)).slice(0, 6);
 
+    const bAge = backupAge();
+    const remind = can('system') && hasBusinessData() && (bAge === null || bAge >= 7);
     el.innerHTML = `
+      ${remind ? `<div class="backup-remind"><span>💾 ${bAge === null ? 'Data belum pernah di-backup.' : `Backup terakhir ${fmtNum(bAge)} hari lalu.`} Data hanya tersimpan di perangkat ini — backup rutin agar tidak hilang bila browser dibersihkan atau HP rusak.</span><a class="btn btn-sm btn-primary" href="#pengaturan">Backup sekarang</a></div>` : ''}
       <div class="grid grid-4">
         <div class="card"><div class="stat-label">Saldo Kas</div><div class="stat-value ${balance() < 0 ? 'text-red' : ''}">${rupiah(balance())}</div><div class="stat-sub">Total kas saat ini</div></div>
         <div class="card"><div class="stat-label">Penjualan Bulan Ini</div><div class="stat-value">${rupiah(pl.revenue)}</div><div class="stat-sub">${pl.salesCount} transaksi</div></div>
@@ -5510,6 +5534,17 @@
             <div class="full form-actions"><button class="btn btn-primary">Simpan Kategori</button></div>
           </form>
         </div>
+        <div class="card">
+          <h3>📲 Aplikasi &amp; Penyimpanan</h3>
+          <div class="report-row"><span>Status</span><span>${isStandalone() ? '<span class="badge badge-green">Terpasang sebagai aplikasi</span>' : app.installEvt ? '<span class="badge badge-blue">Bisa dipasang</span>' : '<span class="badge badge-gray">Dibuka di browser</span>'}</span></div>
+          <div class="report-row"><span>Bisa dipakai tanpa internet</span><span>${navigator.serviceWorker && navigator.serviceWorker.controller ? '<span class="badge badge-green">Siap offline</span>' : /^https?:$/.test(location.protocol) ? '<span class="badge badge-yellow">Muat ulang sekali saat online</span>' : '<span class="badge badge-gray">Perlu dibuka lewat alamat web (https)</span>'}</span></div>
+          <div class="report-row"><span>Penyimpanan permanen</span><span>${app.persisted ? '<span class="badge badge-green">Dilindungi</span>' : app.persisted === false ? '<span class="badge badge-yellow">Belum dijamin browser</span>' : '<span class="muted">—</span>'}</span></div>
+          <div class="report-row"><span>Ukuran data</span><span>${fmtBytes(dataBytes())} <span class="muted">dari ± 5 MB</span></span></div>
+          <div class="storage-bar"><span style="width:${Math.min(100, (dataBytes() / (5 * 1048576)) * 100).toFixed(1)}%" class="${dataBytes() > 4 * 1048576 ? 'warn' : ''}"></span></div>
+          <div class="report-row"><span>Backup terakhir</span><span>${lastBackup() ? fmtDate(lastBackup().slice(0, 10)) + ` <span class="muted">(${backupAge() === 0 ? 'hari ini' : fmtNum(backupAge()) + ' hari lalu'})</span>` : '<span class="text-red">belum pernah</span>'}</span></div>
+          ${!isStandalone() ? `<div class="toolbar mt" style="margin-bottom:0"><button class="btn btn-primary" id="installApp">📲 Pasang Aplikasi</button></div>
+          <p class="muted" style="font-size:12px;margin:8px 0 0">${isIOS() ? 'iPhone/iPad: buka di Safari → tombol Bagikan (⬆) → <em>Tambah ke Layar Utama</em>.' : 'Android/Chrome/Edge: tombol di atas, atau menu ⋮ → <em>Instal aplikasi</em>.'} Setelah terpasang, aplikasi terbuka seperti aplikasi biasa dan tetap jalan saat offline. Data hanya ada di perangkat ini — pindahkan antar-perangkat dengan Backup &amp; Pulihkan.</p>` : ''}
+        </div>
         ${can('system') ? `<div class="card">
           <h3>Backup &amp; Pemulihan Data</h3>
           <p class="muted">Data tersimpan di browser ini. Lakukan backup secara berkala agar data tidak hilang.</p>
@@ -5590,8 +5625,9 @@
       s.expenseCategories = parse(fd.exp, CAT_PURCHASE);
       save(); render(); toast('Kategori disimpan');
     };
+    if ($('#installApp')) $('#installApp').onclick = () => installApp();
     if (!can('system')) return;
-    $('#backup').onclick = () => downloadFile('backup-bisnis-' + today() + '.json', JSON.stringify(state, null, 2), 'application/json');
+    $('#backup').onclick = () => { downloadFile('backup-bisnis-' + today() + '.json', JSON.stringify(state, null, 2), 'application/json'); localStorage.setItem(BACKUP_KEY, new Date().toISOString()); logAct('Download backup data'); save(); render(); };
     $('#restore').onchange = (e) => {
       const file = e.target.files[0];
       if (!file) return;
@@ -5842,6 +5878,21 @@
   let resizeT;
   window.addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTimeout(() => { if ($('#trendCard') && renderReports.redrawTrend) renderReports.redrawTrend(); }, 150); });
   $('#todayLabel').textContent = new Date().toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+
+  // ---------- Aplikasi terpasang (PWA), offline & penyimpanan ----------
+  // Service worker hanya berjalan di http(s) (mis. GitHub Pages), bukan saat file dibuka langsung.
+  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+    window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').then(() => { app.swReady = true; }).catch((e) => console.warn('SW', e)));
+  }
+  window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); app.installEvt = e; $('#installBtn').hidden = false; if (currentPage() === 'pengaturan') render(); });
+  window.addEventListener('appinstalled', () => { app.installEvt = null; $('#installBtn').hidden = true; toast('Aplikasi terpasang 🎉'); logAct('Memasang aplikasi di perangkat'); save(); });
+  $('#installBtn').onclick = () => installApp();
+  const netState = () => { $('#netBadge').hidden = navigator.onLine; };
+  window.addEventListener('online', () => { netState(); toast('Kembali online'); });
+  window.addEventListener('offline', () => { netState(); toast('Offline — aplikasi tetap bisa dipakai, data tersimpan di perangkat ini'); });
+  netState();
+  // minta browser tidak menghapus data otomatis saat ruang penyimpanan menipis
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persisted().then((p) => (p ? true : navigator.storage.persist())).then((p) => { app.persisted = !!p; }).catch(() => {});
 
   render();
 })();

@@ -4,6 +4,14 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Manajemen Bisnis</title>
+  <meta name="theme-color" content="#2563eb">
+  <meta name="description" content="Kelola barang, kasir, keuangan, piutang & utang usaha — tetap jalan tanpa internet.">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Bisnis">
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
@@ -39,6 +47,7 @@
       <div class="nav-group">Sistem</div>
       <a href="#pengaturan" data-page="pengaturan">⚙️ Pengaturan</a>
     </nav>
+    <button class="install-btn" id="installBtn" hidden>📲 Pasang Aplikasi</button>
     <div class="user-box" id="userBox" hidden></div>
   </aside>
 
@@ -46,6 +55,7 @@
     <header class="topbar">
       <button class="menu-btn" id="menuBtn" aria-label="Menu">☰</button>
       <h1 id="pageTitle">Dashboard</h1>
+      <span class="net-badge" id="netBadge" hidden title="Tidak ada internet. Aplikasi tetap bisa dipakai; data tersimpan di perangkat ini.">● Offline</span>
       <div class="topbar-date" id="todayLabel"></div>
     </header>
     <main id="content"></main>

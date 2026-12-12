@@ -9,6 +9,7 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 |---|---|
 | **Dashboard** | Saldo kas, penjualan & laba bulan ini, nilai persediaan, grafik arus kas 6 bulan, peringatan stok menipis |
 | **Data Barang** | Tambah/edit/hapus barang (SKU, kategori, satuan, harga beli/jual, margin, stok minimum), filter, export CSV, **impor massal dari Excel/Google Sheets/CSV** dengan pratinjau |
+| **Aplikasi Offline (PWA)** | Bisa dipasang di HP/laptop seperti aplikasi biasa dan tetap jalan tanpa internet; penanda offline, permintaan penyimpanan permanen, info ukuran data, dan pengingat backup |
 | **Member & Poin** | Daftar member dengan no. kartu, poin otomatis dari belanja di kasir, tukar poin jadi potongan, riwayat & koreksi poin, kartu member siap cetak, info poin via WhatsApp, pengingat ulang tahun |
 | **Shift Kasir & Laci** | Buka shift dengan modal awal, catat uang diambil/ditambah ke laci, tutup shift dengan hitung uang per pecahan; selisih lebih/kurang otomatis, laporan shift thermal, dan riwayat shift per kasir |
 | **Promo Otomatis** | Diskon % atau potongan Rp per barang/kategori, beli X gratis Y, dan diskon belanja minimal; bisa dijadwalkan per tanggal, hari, dan jam, atau memakai kode voucher. Diterapkan otomatis di kasir dan tercatat di struk serta laporan |
@@ -101,6 +102,25 @@ Ada di **Laporan**, mengikuti periode yang dipilih.
 - **Jam ramai**, untuk mengatur jadwal kasir atau promo happy hour.
 
 Angkanya sudah bersih dari diskon, promo, dan retur, jadi totalnya sama dengan laporan laba rugi.
+
+## Pasang sebagai Aplikasi & Mode Offline
+
+Aplikasi ini adalah *Progressive Web App*: setelah dibuka lewat alamat web **https** (mis. GitHub Pages), aplikasi bisa dipasang dan tetap jalan tanpa internet.
+
+1. **Cara memasang:**
+   - **Android / Chrome / Edge:** klik **📲 Pasang Aplikasi** di bawah menu samping, atau menu browser ⋮ → *Instal aplikasi*.
+   - **iPhone / iPad:** buka di Safari → tombol **Bagikan (⬆)** → *Tambah ke Layar Utama*.
+2. Setelah dibuka sekali saat online, aplikasi tersimpan di perangkat dan bisa dibuka **tanpa internet**. Kasir, stok, dan keuangan tetap bisa dipakai.
+   - Label **● Offline** muncul di atas saat tidak ada internet.
+   - Saat online kembali, aplikasi otomatis mengambil versi terbaru.
+3. **Pengaturan → Aplikasi & Penyimpanan** menampilkan:
+   - status pemasangan dan kesiapan offline
+   - apakah browser menjamin data tidak dihapus otomatis
+   - ukuran data (batas browser ± 5 MB)
+   - tanggal backup terakhir
+4. **Data hanya tersimpan di perangkat itu.** Dashboard mengingatkan pemilik bila data belum di-backup lebih dari 7 hari. Untuk memindahkan data antar-perangkat, pakai **Download Backup** lalu **Pulihkan dari Backup**.
+
+> Jika file `index.html` dibuka langsung dari folder (alamatnya `file://`), aplikasi tetap berjalan, tetapi fitur pasang dan offline tidak aktif. Kedua fitur itu butuh alamat web http(s).
 
 ## Member & Poin Pelanggan
 
