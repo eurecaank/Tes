@@ -9,6 +9,7 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 |---|---|
 | **Dashboard** | Saldo kas, penjualan & laba bulan ini, nilai persediaan, grafik arus kas 6 bulan, peringatan stok menipis |
 | **Data Barang** | Tambah/edit/hapus barang (SKU, kategori, satuan, harga beli/jual, margin, stok minimum), filter, export CSV, **impor massal dari Excel/Google Sheets/CSV** dengan pratinjau |
+| **Pesanan Pembelian (Surat Pesanan)** | Pesan barang ke pemasok sebelum datang: cetak Surat Pesanan, kirim via WhatsApp, terima barang sebagian/seluruhnya lewat faktur pembelian, pantau yang terlambat; Rencana Belanja & Data Barang memperhitungkan barang yang sedang dipesan |
 | **Kedaluwarsa (ED) per Batch** | Catat tanggal kedaluwarsa saat pembelian, daftar batch per gudang dengan status lewat/segera/aman, peringatan di dashboard, menu & kasir, buang stok kedaluwarsa, promo cuci stok sekali klik, transfer ikut memindahkan batch |
 | **Label Harga & Barcode** | Cetak label harga (3 ukuran) dengan barcode EAN-13 / Code 128 di kertas A4 atau printer label; harga grosir & satuan besar, buat barcode internal untuk barang tanpa kode, cetak langsung dari faktur pembelian |
 | **Aplikasi Offline (PWA)** | Bisa dipasang di HP/laptop seperti aplikasi biasa dan tetap jalan tanpa internet; penanda offline, permintaan penyimpanan permanen, info ukuran data, dan pengingat backup |
@@ -104,6 +105,32 @@ Ada di **Laporan**, mengikuti periode yang dipilih.
 - **Jam ramai**, untuk mengatur jadwal kasir atau promo happy hour.
 
 Angkanya sudah bersih dari diskon, promo, dan retur, jadi totalnya sama dengan laporan laba rugi.
+
+## Pesanan Pembelian (Surat Pesanan)
+
+Alurnya: **pesan → kirim ke pemasok → terima barang**. Stok baru bertambah saat barang diterima.
+
+1. Buat pesanan dengan salah satu cara:
+   - **Pesanan Pembelian → + Pesanan Baru**.
+   - **Rencana Belanja → 📝 Buat Pesanan** pada kelompok pemasok. Barang, jumlah, dan perkiraan harga terisi otomatis.
+2. Isi pemasok, perkiraan tanggal datang, gudang tujuan, dan barang. Setiap baris bisa memakai satuan besar (mis. dus).
+3. Kirim ke pemasok:
+   - **🖨 Cetak** mencetak Surat Pesanan berkop, nomor `SP-…`, dengan kolom tanda tangan.
+   - **📱 Kirim WA** mengirim daftar pesanan; nomor WhatsApp pemasok disimpan untuk pesanan berikutnya.
+4. Saat barang datang, klik **📦 Terima Barang**.
+   - Form pembelian terbuka berisi sisa pesanan. Sesuaikan jumlah dan harga dengan barang yang benar-benar datang, isi ED bila perlu, lalu simpan.
+   - Barang yang datang sebagian membuat status **Diterima sebagian**. Sisanya bisa diterima lewat faktur berikutnya.
+   - Jika sisa tidak akan dikirim, pilih **Tutup sisa**.
+
+Status pesanan dihitung otomatis dari faktur penerimaan:
+- **Dipesan**, **Diterima sebagian**, atau **Selesai**.
+- **Ditutup** atau **Dibatalkan** jika diakhiri manual.
+- Menghapus faktur penerimaan otomatis mengembalikan sisa pesanan.
+- Pesanan yang lewat perkiraan tanggal datang ditandai **terlambat**, dan jumlahnya muncul di menu.
+
+Barang yang sedang dipesan:
+- Ditampilkan sebagai **+N dipesan** di Data Barang dan Rencana Belanja.
+- Usulan Rencana Belanja dikurangi jumlah itu agar tidak memesan dua kali.
 
 ## Tanggal Kedaluwarsa (ED)
 

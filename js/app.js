@@ -80,6 +80,7 @@
     members: [], // member pelanggan
     pointLog: [], // mutasi poin member
     batches: [], // batch tanggal kedaluwarsa (ED)
+    orders: [], // pesanan pembelian ke pemasok
     recovery: '', // hash kode pemulihan PIN pemilik
     counters: { sale: 0, purchase: 0, receivable: 0, payable: 0 },
   };
@@ -111,6 +112,7 @@
     s.members = s.members || [];
     s.pointLog = s.pointLog || [];
     s.batches = s.batches || [];
+    s.orders = s.orders || [];
     const defWh = (s.warehouses.find((w) => w.isDefault && !w.deleted) || s.warehouses[0]).id;
     s.products.forEach((p) => {
       if (!p.stocks) p.stocks = { [defWh]: p.stock || 0 };
@@ -532,7 +534,7 @@
     owner: { label: 'Pemilik', pages: '*', perms: ['delete', 'profit', 'allRecap', 'users', 'system'] },
     admin: { label: 'Admin', pages: '*', perms: ['delete', 'profit', 'allRecap'] },
     kasir: { label: 'Kasir', pages: ['kasir', 'member', 'penjualan', 'retur', 'piutang'], perms: [] },
-    gudang: { label: 'Staf Gudang', pages: ['produk', 'gudang', 'transfer', 'opname', 'stok', 'kedaluwarsa', 'belanja', 'pembelian', 'retur'], perms: [] },
+    gudang: { label: 'Staf Gudang', pages: ['produk', 'gudang', 'transfer', 'opname', 'stok', 'kedaluwarsa', 'belanja', 'pesanan', 'pembelian', 'retur'], perms: [] },
   };
   const ROLE_DESC = {
     owner: 'Semua menu, kelola pengguna, backup & reset',
@@ -885,6 +887,7 @@
     member: { title: 'Member & Poin', render: renderMembers },
     penjualan: { title: 'Penjualan', render: renderSales },
     pembelian: { title: 'Pembelian', render: renderPurchases },
+    pesanan: { title: 'Pesanan Pembelian', render: renderOrders },
     retur: { title: 'Retur Penjualan & Pembelian', render: renderReturns },
     keuangan: { title: 'Kas & Keuangan', render: renderFinance },
     piutang: { title: 'Piutang (Tagihan ke Pelanggan)', render: (el) => renderDebts(el, 'receivable') },
@@ -928,6 +931,7 @@
     $('#cntPay').textContent = lateCount('payable');
     $('#cntLow').textContent = lowStock().length || '';
     $('#cntExp').textContent = expCount() || '';
+    $('#cntPo').textContent = state.orders.filter(orderLate).length || '';
   }
 
   // =========================================================
@@ -1071,7 +1075,7 @@
           <td>${esc(p.sku)}</td><td style="white-space:normal;min-width:150px"><strong>${esc(p.name)}</strong>${p.trackExp && nearestExp(p, wf) ? `<div style="font-size:11px" class="${nearestExp(p, wf) < today() ? 'text-red' : daysBetween(today(), nearestExp(p, wf)) <= expWarn() ? 'text-amber' : 'muted'}">⏳ ED terdekat ${fmtDate(nearestExp(p, wf))}</div>` : ''}${unitsOf(p).length ? `<div class="muted" style="font-size:11px">${unitsOf(p).map((u) => `1 ${esc(u.name)} = ${fmtNum(u.factor)} ${esc(p.unit)}`).join(' · ')}</div>` : ''}</td><td style="white-space:normal">${esc(p.category) || '<span class="muted">-</span>'}</td>
           <td class="num">${rupiah(p.buyPrice)}</td><td class="num">${rupiah(p.sellPrice)}${tiersOf(p).length ? `<div class="muted" style="font-size:11px;white-space:normal" title="${esc(tierText(p))}">grosir mulai ${rupiah(tiersOf(p).slice(-1)[0].price)}</div>` : ''}</td>
           <td class="num ${margin < 0 ? 'text-red' : ''}">${margin.toFixed(1)}%</td>
-          <td class="num" style="white-space:normal;min-width:110px"><span class="badge ${badge}">${fmtNum(qty)} ${esc(p.unit)}</span>${fmtUnits(p, qty) ? `<div class="muted" style="font-size:11px">${fmtUnits(p, qty)}</div>` : ''}${multiWh() && !wf && p.stock ? `<div class="muted" style="font-size:11px">${stockBreakdown(p)}</div>` : ''}</td>
+          <td class="num" style="white-space:normal;min-width:110px"><span class="badge ${badge}">${fmtNum(qty)} ${esc(p.unit)}</span>${fmtUnits(p, qty) ? `<div class="muted" style="font-size:11px">${fmtUnits(p, qty)}</div>` : ''}${multiWh() && !wf && p.stock ? `<div class="muted" style="font-size:11px">${stockBreakdown(p)}</div>` : ''}${onOrder(p.id, wf) ? `<div class="text-blue" style="font-size:11px">+${fmtNum(onOrder(p.id, wf))} dipesan</div>` : ''}</td>
           <td class="num">${rupiah(qty * p.buyPrice)}</td>
           <td class="actions">
             <button class="btn btn-sm" data-adj="${p.id}" title="Sesuaikan stok">± Stok</button>
@@ -1527,6 +1531,282 @@
         save(); closeModal(); render(); toast('Stok dikeluarkan');
       };
     });
+  }
+
+
+  // =========================================================
+  // PESANAN PEMBELIAN (SURAT PESANAN) KE PEMASOK
+  // =========================================================
+  // state.orders = [{ id, no, date, expected, supplier, warehouseId, items: [{ productId, name, unit, factor, qty, price }],
+  //   note, closed, closedAt, by }]. Barang diterima lewat faktur pembelian (purchase.orderId); jumlah diterima
+  // dihitung dari faktur-faktur itu, jadi menghapus faktur otomatis mengembalikan sisa pesanan.
+  const ORDER_ST = { open: ['Dipesan', 'badge-blue'], partial: ['Diterima sebagian', 'badge-yellow'], done: ['Selesai', 'badge-green'], closed: ['Ditutup', 'badge-green'], cancelled: ['Dibatalkan', 'badge'] };
+  const receiptsOf = (o) => state.purchases.filter((x) => x.orderId === o.id);
+  /** Tiap baris + jumlah diterima (satuan baris) dari faktur penerimaan, dialokasikan per barang. */
+  function orderLines(o) {
+    const recv = {};
+    receiptsOf(o).forEach((inv) => inv.items.forEach((i) => (recv[i.productId] = round2((recv[i.productId] || 0) + bq(i)))));
+    const lines = o.items.map((it) => {
+      const base = bq(it);
+      const take = Math.min(base, recv[it.productId] || 0);
+      recv[it.productId] = round2((recv[it.productId] || 0) - take);
+      return Object.assign({}, it, { recvBase: take, base });
+    });
+    lines.forEach((l) => { if (recv[l.productId] > 0) { l.recvBase = round2(l.recvBase + recv[l.productId]); recv[l.productId] = 0; } });
+    return lines.map((l) => Object.assign(l, { received: round2(l.recvBase / fac(l)), left: round2(Math.max(0, l.base - l.recvBase) / fac(l)) }));
+  }
+  function orderStatus(o) {
+    const lines = orderLines(o);
+    const got = lines.some((l) => l.recvBase > 0);
+    if (lines.every((l) => l.left <= 0)) return 'done';
+    if (o.closed) return got ? 'closed' : 'cancelled';
+    return got ? 'partial' : 'open';
+  }
+  const orderActive = (o) => ['open', 'partial'].includes(orderStatus(o));
+  const orderTotal = (o) => round2(o.items.reduce((a, i) => a + i.qty * i.price, 0));
+  const orderLate = (o) => orderActive(o) && o.expected && o.expected < today();
+  /** Jumlah (satuan dasar) yang masih dalam pesanan aktif untuk barang ini. */
+  function onOrder(pid, wh) {
+    let n = 0;
+    state.orders.filter((o) => (!wh || o.warehouseId === wh) && orderActive(o)).forEach((o) => orderLines(o).forEach((l) => { if (l.productId === pid) n += l.left * fac(l); }));
+    return round2(n);
+  }
+
+  function renderOrders(el) {
+    el.innerHTML = `<div id="poPage">
+      <div class="toolbar">
+        <input type="search" id="poQ" placeholder="Cari no. pesanan / pemasok / barang...">
+        <select id="poSt"><option value="active">Aktif (belum selesai)</option><option value="">Semua</option><option value="late">Terlambat datang</option><option value="done">Selesai / ditutup</option><option value="cancelled">Dibatalkan</option></select>
+        <span class="spacer"></span>
+        ${canPage('belanja') ? '<a class="btn" href="#belanja">🛍️ Dari Rencana Belanja</a>' : ''}
+        <button class="btn btn-primary" id="poAdd">+ Pesanan Baru</button>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>No. Pesanan</th><th>Tanggal</th><th>Pemasok</th><th>Perkiraan Datang</th><th class="num">Nilai</th><th>Diterima</th><th>Status</th><th></th></tr></thead>
+        <tbody id="poRows"></tbody>
+      </table></div></div>`;
+    const box = $('#poPage', el);
+    const draw = () => {
+      const q = $('#poQ', box).value.trim().toLowerCase(), f = $('#poSt', box).value;
+      const list = state.orders.filter((o) => {
+        const s = orderStatus(o);
+        if (f === 'active' && !orderActive(o)) return false;
+        if (f === 'late' && !orderLate(o)) return false;
+        if (f === 'done' && !['done', 'closed'].includes(s)) return false;
+        if (f === 'cancelled' && s !== 'cancelled') return false;
+        return !q || o.no.toLowerCase().includes(q) || o.supplier.toLowerCase().includes(q) || o.items.some((i) => i.name.toLowerCase().includes(q));
+      }).sort((a, b) => (b.date + b.no).localeCompare(a.date + a.no));
+      $('#poRows', box).innerHTML = list.length ? list.map((o) => {
+        const s = orderStatus(o), lines = orderLines(o);
+        const pct = Math.round(100 * lines.reduce((a, l) => a + Math.min(l.recvBase, l.base), 0) / Math.max(1, lines.reduce((a, l) => a + l.base, 0)));
+        return `<tr>
+          <td><a href="#" data-view="${o.id}"><strong>${esc(o.no)}</strong></a></td><td>${fmtDate(o.date)}</td>
+          <td style="white-space:normal;min-width:150px">${esc(o.supplier)}<div class="muted" style="font-size:12px">${o.items.length} barang${multiWh() ? ' · ke ' + esc(whName(o.warehouseId)) : ''}</div></td>
+          <td>${o.expected ? `<span class="${orderLate(o) ? 'text-red' : ''}">${fmtDate(o.expected)}</span>${orderLate(o) ? `<div class="text-red" style="font-size:12px">terlambat ${fmtNum(daysBetween(o.expected, today()))} hari</div>` : ''}` : '<span class="muted">-</span>'}</td>
+          <td class="num">${rupiah(orderTotal(o))}</td>
+          <td style="min-width:90px"><div class="po-prog"><span style="width:${pct}%"></span></div><div class="muted" style="font-size:12px">${pct}%${receiptsOf(o).length ? ' · ' + receiptsOf(o).length + ' faktur' : ''}</div></td>
+          <td><span class="badge ${ORDER_ST[s][1]}">${ORDER_ST[s][0]}</span></td>
+          <td class="actions">${orderActive(o) && canPage('pembelian') ? `<button class="btn btn-sm btn-primary" data-recv="${o.id}">📦 Terima</button>` : ''}<button class="btn btn-sm" data-view="${o.id}">Lihat</button></td></tr>`;
+      }).join('') : `<tr><td colspan="8" class="empty">${state.orders.length ? 'Tidak ada pesanan yang cocok.' : 'Belum ada pesanan pembelian. Buat dari tombol "+ Pesanan Baru" atau dari Rencana Belanja.'}</td></tr>`;
+    };
+    draw();
+    box.addEventListener('input', draw);
+    box.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-view],[data-recv],#poAdd');
+      if (!b) return;
+      e.preventDefault();
+      if (b.id === 'poAdd') return orderForm();
+      const o = state.orders.find((x) => x.id === (b.dataset.view || b.dataset.recv));
+      if (b.dataset.recv) return receiveOrder(o);
+      viewOrder(o);
+    });
+  }
+
+  /** Form pesanan baru / ubah. pre: { supplier, warehouseId, items: [{ productId, qty, unit, price }], note } atau pesanan yang ada. */
+  function orderForm(pre) {
+    const editing = pre && pre.id ? pre : null;
+    pre = pre || {};
+    const prods = state.products.slice().sort((a, b) => a.name.localeCompare(b.name));
+    if (!prods.length) return toast('Belum ada barang.', 'error');
+    const lb = lastBuys();
+    const opts = prods.map((p) => `<option value="${p.id}">${esc(p.name)} (${esc(p.sku)})</option>`).join('');
+    openModal(editing ? 'Ubah Pesanan ' + editing.no : 'Pesanan Pembelian Baru', `
+      <form id="f">
+        <div class="form-grid">
+          <div><label>Pemasok</label><input name="supplier" required value="${esc(pre.supplier || '')}" list="partyList" autocomplete="off" placeholder="Nama pemasok">${partyDatalist('purchase')}</div>
+          <div><label>Tanggal pesan</label><input name="date" type="date" value="${pre.date || today()}" required></div>
+          <div><label>Perkiraan barang datang</label><input name="expected" type="date" value="${pre.expected || addDays(today(), 3)}"></div>
+          ${whSelect('warehouseId', pre.warehouseId || defaultWh(), 'Kirim ke gudang')}
+        </div>
+        <div class="table-wrap mt"><table class="items-table">
+          <thead><tr><th style="width:45%">Barang</th><th class="num">Jumlah</th><th class="num">Perkiraan harga</th><th class="num">Subtotal</th><th></th></tr></thead>
+          <tbody id="oitems"></tbody>
+        </table></div>
+        <button type="button" class="btn btn-sm mt" id="oadd">+ Tambah baris</button>
+        <div class="form-grid mt"><div class="full"><label>Catatan untuk pemasok</label><input name="note" value="${esc(pre.note || '')}" placeholder="mis. Mohon kirim pagi hari"></div></div>
+        <div class="totals"><div class="grand"><span>Perkiraan total</span><span id="ototal">Rp 0</span></div></div>
+        <div class="form-actions"><button type="button" class="btn" data-close>Batal</button><button class="btn btn-primary">Simpan Pesanan</button></div>
+      </form>`, (root) => {
+      const tb = $('#oitems', root);
+      const priceOf = (p, u) => { const last = (lb[p.id] || {}).price || {}; return last[u.factor > 1 ? u.name : p.unit] ?? round2(p.buyPrice * u.factor); };
+      const addRow = (it) => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td><select class="pid" required><option value="">— pilih barang —</option>${opts}</select><div class="tier-note"></div></td>
+          <td><div class="qty-unit"><input class="qty" type="number" min="0.01" step="any" value="1" style="width:80px" required><select class="unit" hidden></select></div></td>
+          <td><input class="price" type="number" min="0" step="any" value="0" style="width:120px"></td>
+          <td class="num line">Rp 0</td><td><button type="button" class="icon-btn rm" title="Hapus baris">✕</button></td>`;
+        tb.appendChild(tr);
+        if (it && product(it.productId)) {
+          const p = product(it.productId);
+          $('.pid', tr).value = p.id;
+          $('.unit', tr).innerHTML = unitOptions(p, unitDef(p, it.unit).name);
+          $('.unit', tr).hidden = !unitsOf(p).length;
+          $('.qty', tr).value = it.qty;
+          $('.price', tr).value = it.price ?? priceOf(p, unitDef(p, it.unit));
+          note(tr);
+        }
+      };
+      const note = (tr) => {
+        const p = product($('.pid', tr).value);
+        if (!p) return;
+        const u = unitDef(p, $('.unit', tr).value);
+        const oo = onOrder(p.id);
+        $('.tier-note', tr).innerHTML = `stok ${fmtNum(p.stock)} ${esc(p.unit)}${u.factor > 1 ? ` · = ${fmtNum(num($('.qty', tr).value) * u.factor)} ${esc(p.unit)}` : ''}${oo && !editing ? ` · <span class="text-amber">sudah dipesan ${fmtNum(oo)} ${esc(p.unit)}</span>` : ''}`;
+      };
+      const recalc = () => {
+        let t = 0;
+        $$('tr', tb).forEach((tr) => { const v = num($('.qty', tr).value) * num($('.price', tr).value); $('.line', tr).textContent = rupiah(v); t += v; });
+        $('#ototal', root).textContent = rupiah(t);
+      };
+      (pre.items && pre.items.length ? pre.items : [null]).forEach(addRow);
+      recalc();
+      $('#oadd', root).onclick = () => { addRow(); };
+      tb.addEventListener('change', (e) => {
+        const tr = e.target.closest('tr'), p = product($('.pid', tr).value);
+        if (e.target.classList.contains('pid')) {
+          $('.unit', tr).innerHTML = p ? unitOptions(p, p.unit) : '';
+          $('.unit', tr).hidden = !p || !unitsOf(p).length;
+        }
+        if (p && (e.target.classList.contains('pid') || e.target.classList.contains('unit'))) $('.price', tr).value = priceOf(p, unitDef(p, $('.unit', tr).value));
+        note(tr); recalc();
+      });
+      tb.addEventListener('input', (e) => { const tr = e.target.closest('tr'); if (tr) note(tr); recalc(); });
+      tb.addEventListener('click', (e) => { if (e.target.classList.contains('rm') && $$('tr', tb).length > 1) { e.target.closest('tr').remove(); recalc(); } });
+      $('#f', root).onsubmit = (e) => {
+        e.preventDefault();
+        const fd = Object.fromEntries(new FormData(e.target));
+        const items = [];
+        $$('tr', tb).forEach((tr) => {
+          const p = product($('.pid', tr).value), qty = num($('.qty', tr).value);
+          if (!p || qty <= 0) return;
+          const u = unitDef(p, $('.unit', tr).value);
+          const it = { productId: p.id, name: p.name, unit: u.name, qty, price: num($('.price', tr).value) };
+          if (u.factor > 1) it.factor = u.factor;
+          const same = items.find((x) => x.productId === it.productId && x.unit === it.unit && x.price === it.price);
+          if (same) same.qty = round2(same.qty + qty); else items.push(it);
+        });
+        if (!items.length) return toast('Tambahkan minimal satu barang.', 'error');
+        if (fd.expected && fd.expected < fd.date) return toast('Perkiraan datang tidak boleh sebelum tanggal pesan.', 'error');
+        const data = { date: fd.date, expected: fd.expected || '', supplier: fd.supplier.trim(), warehouseId: fd.warehouseId || pre.warehouseId || defaultWh(), items, note: fd.note.trim() };
+        let o = editing;
+        if (o) { Object.assign(o, data); logAct('Mengubah pesanan ' + o.no); }
+        else {
+          state.counters.order = (state.counters.order || 0) + 1;
+          o = Object.assign({ id: uid(), no: 'SP-' + fd.date.slice(0, 7).replace('-', '') + '-' + pad(state.counters.order), by: who() }, data);
+          state.orders.push(o);
+          logAct(`Membuat pesanan ${o.no} ke ${o.supplier} (${rupiah(orderTotal(o))})`);
+        }
+        save(); closeModal(); render(); toast('Pesanan ' + o.no + ' tersimpan');
+        viewOrder(o);
+      };
+    }, true);
+  }
+
+  /** Buka form pembelian berisi sisa pesanan; faktur yang disimpan tercatat sebagai penerimaan pesanan. */
+  function receiveOrder(o) {
+    const left = orderLines(o).filter((l) => l.left > 0);
+    invoiceForm('purchase', { party: o.supplier, warehouseId: o.warehouseId, note: 'Penerimaan ' + o.no, orderId: o.id,
+      items: left.map((l) => ({ productId: l.productId, qty: l.left, unit: l.unit, price: l.price })) });
+  }
+
+  function orderWaText(o) {
+    const s = state.settings;
+    return [
+      `Halo ${o.supplier || 'Bapak/Ibu'},`,
+      `kami dari *${s.name}* memesan barang berikut (No. ${o.no}):`,
+      '',
+      ...o.items.map((i, k) => `${k + 1}. ${i.name} — *${fmtNum(i.qty)} ${i.unit}*${i.factor ? ` (isi ${fmtNum(i.factor)})` : ''}`),
+      '',
+      o.expected ? `Mohon dikirim paling lambat *${fmtDate(o.expected)}*.` : '',
+      `Dikirim ke: ${multiWh() ? whName(o.warehouseId) + (warehouse(o.warehouseId)?.address ? ', ' + warehouse(o.warehouseId).address : '') : s.address || s.name}`,
+      o.note ? 'Catatan: ' + o.note : '',
+      'Mohon konfirmasi ketersediaan & total harganya. Terima kasih 🙏',
+    ].filter((x, i, a) => x !== '' || a[i - 1] !== '').join('\n');
+  }
+
+  function orderPrintHTML(o) {
+    const s = state.settings, w = warehouse(o.warehouseId) || {};
+    return `<div class="print-area">
+      <div style="display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap;align-items:center">
+        <div style="display:flex;gap:12px;align-items:center">${s.logo ? `<img src="${s.logo}" alt="" class="inv-logo">` : ''}
+          <div><strong style="font-size:18px">${esc(s.name)}</strong><br><span class="muted">${esc(s.address)}${s.phone ? ' · ' + esc(s.phone) : ''}</span></div></div>
+        <div style="text-align:right"><strong style="font-size:16px">SURAT PESANAN</strong><br>${esc(o.no)}<br>${fmtDate(o.date)}</div>
+      </div>
+      <table class="po-meta"><tr><td>Kepada</td><td><strong>${esc(o.supplier)}</strong>${phoneOf(o.supplier) ? ' · ' + esc(fmtPhone(phoneOf(o.supplier))) : ''}</td></tr>
+        <tr><td>Dikirim ke</td><td>${esc(multiWh() ? w.name || '' : s.name)}${(multiWh() ? w.address : s.address) ? ' — ' + esc(multiWh() ? w.address : s.address) : ''}</td></tr>
+        ${o.expected ? `<tr><td>Dikirim paling lambat</td><td><strong>${fmtDate(o.expected)}</strong></td></tr>` : ''}</table>
+      <table class="op-sheet"><thead><tr><th>No</th><th>SKU</th><th>Barang</th><th class="num">Jumlah</th><th>Satuan</th><th class="num">Harga</th><th class="num">Subtotal</th></tr></thead>
+      <tbody>${o.items.map((i, k) => { const p = product(i.productId) || {}; return `<tr><td>${k + 1}</td><td>${esc(p.sku || '')}</td><td>${esc(i.name)}</td><td class="num">${fmtNum(i.qty)}</td><td>${esc(i.unit)}${i.factor ? ` (isi ${fmtNum(i.factor)})` : ''}</td><td class="num">${rupiah(i.price)}</td><td class="num">${rupiah(i.qty * i.price)}</td></tr>`; }).join('')}</tbody>
+      <tfoot><tr><td colspan="6" class="num"><strong>Total</strong></td><td class="num"><strong>${rupiah(orderTotal(o))}</strong></td></tr></tfoot></table>
+      ${o.note ? `<p>Catatan: ${esc(o.note)}</p>` : ''}
+      <p class="muted" style="font-size:12px">Mohon cantumkan nomor ${esc(o.no)} pada surat jalan / faktur. Harga mengikuti kesepakatan; perubahan harga mohon dikonfirmasi sebelum pengiriman.</p>
+      <div class="sign-row" style="grid-template-columns:1fr 1fr">${[['Pemesan', s.signName], ['Pemasok', '']].map(([l, n]) => `<div><div>${l}</div><div style="height:56px">${l === 'Pemesan' && s.signImage ? `<img src="${s.signImage}" alt="" style="max-height:56px">` : ''}</div><div>(${n ? esc(n) : '____________________'})</div></div>`).join('')}</div>
+    </div>`;
+  }
+
+  function viewOrder(o) {
+    const s = orderStatus(o), lines = orderLines(o), recs = receiptsOf(o);
+    const active = orderActive(o);
+    openModal('Pesanan ' + o.no, `<div id="poView">
+      <div class="toolbar" style="margin-bottom:6px"><div><strong style="font-size:16px">${esc(o.supplier)}</strong>
+        <div class="muted" style="font-size:13px">Dipesan ${fmtDate(o.date)}${o.by ? ' oleh ' + esc(o.by) : ''}${multiWh() ? ' · kirim ke ' + esc(whName(o.warehouseId)) : ''}${o.expected ? ` · perkiraan datang <span class="${orderLate(o) ? 'text-red' : ''}">${fmtDate(o.expected)}</span>` : ''}</div></div>
+        <span class="spacer"></span><span class="badge ${ORDER_ST[s][1]}">${ORDER_ST[s][0]}</span></div>
+      ${orderLate(o) ? `<div class="credit-box bad" style="margin-bottom:10px">⚠️ Terlambat ${fmtNum(daysBetween(o.expected, today()))} hari dari perkiraan. Hubungi pemasok atau perbarui tanggalnya.</div>` : ''}
+      <div class="table-wrap"><table>
+        <thead><tr><th>Barang</th><th class="num">Dipesan</th><th class="num">Diterima</th><th class="num">Sisa</th><th class="num">Harga</th><th class="num">Subtotal</th></tr></thead>
+        <tbody>${lines.map((l) => `<tr><td>${esc(l.name)}</td><td class="num">${fmtNum(l.qty)} ${esc(l.unit)}</td>
+          <td class="num ${l.received >= l.qty ? 'text-green' : ''}">${fmtNum(l.received)}</td>
+          <td class="num">${l.left > 0 ? `<strong>${fmtNum(l.left)}</strong>` : '<span class="muted">-</span>'}</td>
+          <td class="num">${rupiah(l.price)}</td><td class="num">${rupiah(l.qty * l.price)}</td></tr>`).join('')}</tbody>
+        <tfoot><tr><td colspan="5" class="num"><strong>Total pesanan</strong></td><td class="num"><strong>${rupiah(orderTotal(o))}</strong></td></tr></tfoot>
+      </table></div>
+      ${o.note ? `<p class="muted">Catatan: ${esc(o.note)}</p>` : ''}
+      <h4 style="margin:14px 0 6px">Penerimaan barang</h4>
+      ${recs.length ? `<div class="pick-list">${recs.map((r) => `<a href="#" data-inv="${r.id}">${esc(r.no)} · ${fmtDate(r.date)} · ${rupiah(r.total)}</a>`).join('')}</div>
+        <div class="muted" style="font-size:12px;margin-top:4px">Total faktur ${rupiah(recs.reduce((a, r) => a + r.total, 0))} dari pesanan ${rupiah(orderTotal(o))}</div>` : '<div class="muted">Belum ada barang diterima.</div>'}
+      <div class="form-actions" style="flex-wrap:wrap">
+        ${active && !recs.length ? '<button class="btn" id="poCancel">Batalkan</button>' : ''}
+        ${s === 'partial' ? '<button class="btn" id="poClose" title="Sisa pesanan tidak akan dikirim">Tutup sisa</button>' : ''}
+        ${!active && o.closed && s !== 'done' ? '<button class="btn" id="poReopen">Buka lagi</button>' : ''}
+        ${!recs.length && can('delete') ? '<button class="btn" id="poDel">Hapus</button>' : ''}
+        <span class="spacer"></span>
+        ${active && !recs.length ? '<button class="btn" id="poEdit">Ubah</button>' : ''}
+        <button class="btn" id="poPrint">🖨 Cetak</button>
+        <button class="btn btn-wa" id="poWa">📱 Kirim WA</button>
+        ${active && canPage('pembelian') ? '<button class="btn btn-primary" id="poRecv">📦 Terima Barang</button>' : ''}
+      </div></div>`, (root) => {
+      const box = $('#poView', root);
+      const on = (id, fn) => { const b = $('#' + id, box); if (b) b.onclick = fn; };
+      on('poPrint', () => printHTML(orderPrintHTML(o)));
+      on('poWa', () => planWaModal({ supplier: o.supplier, rows: o.items }, orderWaText(o)));
+      on('poRecv', () => receiveOrder(o));
+      on('poEdit', () => orderForm(o));
+      on('poCancel', () => { if (!confirm(`Batalkan pesanan ${o.no}?`)) return; o.closed = true; o.closedAt = today(); logAct('Membatalkan pesanan ' + o.no); save(); render(); viewOrder(o); });
+      on('poClose', () => { if (!confirm('Tutup pesanan? Sisa barang yang belum datang dianggap tidak dikirim.')) return; o.closed = true; o.closedAt = today(); logAct('Menutup sisa pesanan ' + o.no); save(); render(); viewOrder(o); });
+      on('poReopen', () => { o.closed = false; delete o.closedAt; save(); render(); viewOrder(o); });
+      on('poDel', () => { if (!allowDel(`Hapus pesanan ${o.no}?`)) return; state.orders = state.orders.filter((x) => x !== o); save(); closeModal(); render(); toast('Pesanan dihapus'); });
+      box.addEventListener('click', (e) => { const a = e.target.closest('[data-inv]'); if (a) { e.preventDefault(); viewInvoice('purchase', state.purchases.find((x) => x.id === a.dataset.inv)); } });
+    }, true);
   }
 
   // =========================================================
@@ -2247,10 +2527,11 @@
     const lb = lastBuys();
     return state.products.map((p) => {
       const stock = stockAt(p, wh);
+      const incoming = onOrder(p.id, wh);
       const min = p.minStock || 0;
       const avg = vel[p.id] || 0;
       const target = avg > 0 ? min + avg * cover : min * 2;
-      const need = Math.ceil(round2(target - stock));
+      const need = Math.ceil(round2(target - stock - incoming));
       const daysLeft = avg > 0 ? Math.max(0, stock) / avg : null;
       const urgent = stock <= min, soon = daysLeft !== null && daysLeft < cover;
       if (need <= 0 || !(urgent || soon || all)) return null;
@@ -2264,7 +2545,7 @@
       const qty = edited && edited.qty > 0 ? edited.qty : Math.ceil(round2(need / u.factor));
       const last = (lb[p.id] || {}).price || {};
       const price = last[u.factor > 1 ? u.name : p.unit] ?? last[''] ?? round2(p.buyPrice * u.factor);
-      return { p, stock, min, avg, need, daysLeft, urgent, unit: u.name, factor: u.factor, qty, price, cost: round2(qty * price),
+      return { p, stock, incoming, min, avg, need, daysLeft, urgent, unit: u.name, factor: u.factor, qty, price, cost: round2(qty * price),
         supplier: supplierOf(p, lb), on: !(edited && edited.off) };
     }).filter(Boolean).sort((a, b) => (b.urgent - a.urgent) || ((a.daysLeft ?? 1e9) - (b.daysLeft ?? 1e9)) || a.p.name.localeCompare(b.p.name));
   }
@@ -2313,12 +2594,12 @@
   }
 
   /** Kirim pesanan ke pemasok lewat WhatsApp; nomor pemasok disimpan untuk berikutnya. */
-  function planWaModal(g) {
+  function planWaModal(g, text) {
     openModal('Pesan ke ' + (g.supplier || 'pemasok') + ' via WhatsApp', `
       <form id="f">
         <div class="form-grid">
           <div class="full"><label>No. WhatsApp pemasok</label><input name="phone" type="tel" value="${esc(phoneOf(g.supplier) ? '0' + phoneOf(g.supplier).slice(2) : '')}" placeholder="08xx… (kosongkan untuk memilih kontak di WhatsApp)"></div>
-          <div class="full"><label>Isi pesan</label><textarea name="text" rows="${Math.min(16, g.rows.length + 7)}">${esc(planWaText(g))}</textarea></div>
+          <div class="full"><label>Isi pesan</label><textarea name="text" rows="${Math.min(18, g.rows.length + 9)}">${esc(text || planWaText(g))}</textarea></div>
         </div>
         ${g.supplier ? '<p class="muted" style="font-size:13px">Nomor akan disimpan untuk pemasok ini.</p>' : ''}
         <div class="form-actions"><button type="button" class="btn" data-close>Batal</button><button class="btn btn-wa">📱 Buka WhatsApp</button></div>
@@ -2369,7 +2650,7 @@
         return `<tr data-id="${r.p.id}" class="${r.on ? '' : 'plan-off'}">
           <td><input type="checkbox" class="pl-on" ${r.on ? 'checked' : ''}></td>
           <td style="white-space:normal"><strong>${esc(r.p.name)}</strong><br><span class="muted" style="font-size:12px">${esc(r.p.sku)}${r.p.category ? ' · ' + esc(r.p.category) : ''}</span></td>
-          <td class="num">${fmtNum(r.stock)} ${esc(r.p.unit)}${unitsOf(r.p).length && r.stock > 0 ? `<br><span class="muted" style="font-size:12px">${esc(fmtUnits(r.p, r.stock))}</span>` : ''}</td>
+          <td class="num">${fmtNum(r.stock)} ${esc(r.p.unit)}${unitsOf(r.p).length && r.stock > 0 ? `<br><span class="muted" style="font-size:12px">${esc(fmtUnits(r.p, r.stock))}</span>` : ''}${r.incoming ? `<br><span class="text-blue" style="font-size:12px" title="Masih dalam pesanan pembelian yang belum datang">+${fmtNum(r.incoming)} dipesan</span>` : ''}</td>
           <td class="num muted">${fmtNum(r.min)}</td>
           <td class="num">${r.avg ? fmtNum(round2(r.avg)) : '<span class="muted">—</span>'}</td>
           <td><span class="badge ${st[1]}">${st[0]}</span></td>
@@ -2389,7 +2670,8 @@
           <div class="toolbar" style="margin:0"><div><strong>${g.supplier ? esc(g.supplier) : '<span class="text-red">Pemasok belum diisi</span>'}</strong>
             <div class="muted" style="font-size:13px">${g.rows.length} barang · perkiraan ${rupiah(g.total)}${ph ? ' · ' + fmtPhone(ph) : ''}</div></div>
             <span class="spacer"></span>
-            ${canPage('pembelian') ? `<button class="btn btn-sm btn-primary" data-buy="${k}">🚚 Buat Pembelian</button>` : ''}
+            ${canPage('pesanan') ? `<button class="btn btn-sm btn-primary" data-order="${k}" title="Catat pesanan; stok bertambah saat barang diterima">📝 Buat Pesanan</button>` : ''}
+            ${canPage('pembelian') ? `<button class="btn btn-sm" data-buy="${k}" title="Barang sudah datang: langsung catat pembelian">🚚 Pembelian</button>` : ''}
             <button class="btn btn-sm btn-wa" data-wa="${k}">📱 Pesan via WA</button>
             <button class="btn btn-sm" data-print="${k}">🖨 Cetak</button></div>
           <div class="plan-items">${g.rows.map((r) => `<span>${esc(r.p.name)} <strong>${esc(planQtyText(r))}</strong></span>`).join('')}</div>
@@ -2398,8 +2680,9 @@
       $('#plGroups').onclick = (e) => {
         const b = e.target.closest('button');
         if (!b) return;
-        const g = groups[b.dataset.buy ?? b.dataset.wa ?? b.dataset.print];
+        const g = groups[b.dataset.buy ?? b.dataset.wa ?? b.dataset.print ?? b.dataset.order];
         if (!g) return;
+        if (b.dataset.order !== undefined) return orderForm({ supplier: g.supplier, warehouseId: planWh || defaultWh(), items: g.rows.map((r) => ({ productId: r.p.id, qty: r.qty, unit: r.unit, price: r.price })) });
         if (b.dataset.print !== undefined) return printPlan(g);
         if (b.dataset.wa !== undefined) return planWaModal(g);
         invoiceForm('purchase', { party: g.supplier, warehouseId: planWh || defaultWh(), note: 'Dari rencana belanja',
@@ -2807,7 +3090,8 @@
       const rows = filtered();
       $('#rows').innerHTML = rows.length ? rows.map((s) => {
         const profit = isSale ? invoiceProfit(s) : 0;
-        return `<tr><td><strong>${esc(s.no)}</strong></td><td>${fmtDate(s.date)}</td><td>${esc(s.party) || '<span class="muted">Umum</span>'}</td>
+        const so = s.orderId && state.orders.find((x) => x.id === s.orderId);
+        return `<tr><td><strong>${esc(s.no)}</strong>${so ? `<div class="muted" style="font-size:12px">📝 ${esc(so.no)}</div>` : ''}</td><td>${fmtDate(s.date)}</td><td>${esc(s.party) || '<span class="muted">Umum</span>'}</td>
           <td class="num">${s.items.length}</td><td class="num">${rupiah(s.total)}</td>
           ${isSale && can('profit') ? `<td class="num ${profit < 0 ? 'text-red' : 'text-green'}">${rupiah(profit)}</td>` : ''}
           <td class="num">${remainingOf(s) > 0 ? rupiah(remainingOf(s)) : '<span class="muted">-</span>'}</td>
@@ -2843,12 +3127,14 @@
     const optionsFor = (wh) => state.products.slice().sort((a, b) => a.name.localeCompare(b.name))
       .map((p) => `<option value="${p.id}">${esc(p.name)} (${esc(p.sku)}) — stok ${fmtNum(stockAt(p, wh))}</option>`).join('');
     let productOptions = optionsFor(startWh);
-    openModal(isSale ? 'Penjualan Baru' : 'Pembelian Baru', `
+    const ord = !isSale && pre && pre.orderId ? state.orders.find((x) => x.id === pre.orderId) : null;
+    openModal(isSale ? 'Penjualan Baru' : ord ? 'Terima Barang — ' + ord.no : 'Pembelian Baru', `
       <form id="f">
         <div class="form-grid">
           <div><label>Tanggal</label><input name="date" type="date" value="${today()}" required></div>
           <div><label>${isSale ? 'Pelanggan' : 'Pemasok'}</label><input name="party" placeholder="${isSale ? 'Umum' : 'Nama pemasok'}" list="partyList" autocomplete="off">${partyDatalist(isSale ? 'sale' : 'purchase')}</div>
           ${whSelect('warehouseId', startWh, isSale ? 'Ambil stok dari gudang' : 'Masukkan ke gudang')}
+          ${ord ? `<div class="full credit-box">📦 Penerimaan pesanan <strong>${esc(ord.no)}</strong>. Sesuaikan jumlah & harga dengan barang dan faktur yang benar-benar datang; sisa yang belum dikirim tetap tercatat di pesanan.</div>` : ''}
         </div>
         <div class="table-wrap mt"><table class="items-table">
           <thead><tr><th style="width:45%">Barang</th><th class="num">Qty</th><th class="num">Harga</th><th class="num">Subtotal</th><th></th></tr></thead>
@@ -3049,11 +3335,11 @@
         if (fd.phone) setPhone(fd.party, fd.phone);
         const inv = commitInvoice(kind, {
           date: fd.date, party: fd.party.trim(), items, discount, method: fd.method, credit, paidNow,
-          dueDate: fd.dueDate, note: fd.note, warehouseId: wh,
+          dueDate: fd.dueDate, note: fd.note, warehouseId: wh, extra: ord ? { orderId: ord.id } : undefined,
         });
         const no = inv.no;
         save(); closeModal(); render();
-        toast((isSale ? 'Penjualan ' : 'Pembelian ') + no + ' tersimpan');
+        toast((isSale ? 'Penjualan ' : 'Pembelian ') + no + ' tersimpan' + (ord ? (orderStatus(ord) === 'done' ? ` — pesanan ${ord.no} selesai` : ` — sisa pesanan ${ord.no} masih ditunggu`) : ''));
         if (isSale) viewInvoice(kind, inv);
       };
     });
@@ -3135,7 +3421,7 @@
             <div><strong style="font-size:18px">${esc(s.name)}</strong><br><span class="muted">${esc(s.address)}${s.phone ? '<br>' + esc(s.phone) : ''}</span></div></div>
           <div style="text-align:right"><strong>${isSale ? 'FAKTUR PENJUALAN' : 'BUKTI PEMBELIAN'}</strong><br>${esc(inv.no)}<br>${fmtDate(inv.date)}</div>
         </div>
-        <p>${isSale ? 'Kepada' : 'Pemasok'}: <strong>${esc(inv.party) || 'Umum'}</strong>${multiWh() ? `<span class="muted no-print"> · ${isSale ? 'dari' : 'ke'} ${esc(whName(inv.warehouseId))}</span>` : ''}</p>
+        <p>${isSale ? 'Kepada' : 'Pemasok'}: <strong>${esc(inv.party) || 'Umum'}</strong>${inv.orderId && state.orders.find((x) => x.id === inv.orderId) ? ` · Pesanan <a href="#" class="no-print" id="ordLink">${esc(state.orders.find((x) => x.id === inv.orderId).no)}</a>` : ''}${multiWh() ? `<span class="muted no-print"> · ${isSale ? 'dari' : 'ke'} ${esc(whName(inv.warehouseId))}</span>` : ''}</p>
         <div class="table-wrap"><table>
           <thead><tr><th>Barang</th><th class="num">Qty</th><th class="num">Harga</th><th class="num">Subtotal</th></tr></thead>
           <tbody>${inv.items.map((i) => `<tr><td>${esc(i.name)}${i.exp ? `<div class="muted" style="font-size:12px">ED ${fmtDate(i.exp)}</div>` : ''}${i.promoDisc ? `<div class="muted" style="font-size:12px">🏷 ${esc(i.promo)} −${rupiah(i.promoDisc)}</div>` : ''}</td><td class="num">${fmtNum(i.qty)} ${esc(i.unit)}</td><td class="num">${rupiah(i.price)}</td><td class="num">${rupiah(i.qty * i.price)}</td></tr>`).join('')}</tbody>
@@ -3161,6 +3447,7 @@
       $('#printBtn', root).onclick = () => printHTML($('.print-area', root).outerHTML);
       if ($('#receiptBtn', root)) $('#receiptBtn', root).onclick = () => printReceipt(receiptHTML(inv, true));
       if ($('#returnBtn', root)) $('#returnBtn', root).onclick = () => returnForm(kind, inv);
+      if ($('#ordLink', root)) $('#ordLink', root).onclick = (e) => { e.preventDefault(); viewOrder(state.orders.find((x) => x.id === inv.orderId)); };
       if ($('#labelInvBtn', root)) $('#labelInvBtn', root).onclick = () => labelModal(inv.items.filter((i) => product(i.productId)).map((i) => ({ productId: i.productId, qty: bq(i) })));
       bindPaymentSection(root, kind, inv, () => viewInvoice(kind, inv));
     });
@@ -6318,6 +6605,26 @@
     seedExp(state.products[5], [[-3, 4], [18, 10], [160, 0]]);
     seedExp(state.products[3], [[12, 3], [210, 0]]);
     seedExp(state.products[4], [[300, 0]]);
+    // contoh pesanan pembelian: satu selesai (dari pembelian terakhir), satu sebagian, satu terlambat, satu baru
+    const mkOrder = (date, expected, supplier, wh, lines, extra) => {
+      state.counters.order = (state.counters.order || 0) + 1;
+      const o = Object.assign({ id: uid(), no: 'SP-' + date.slice(0, 7).replace('-', '') + '-' + pad(state.counters.order), date, expected, supplier, warehouseId: wh, note: '', by: 'Hendra',
+        items: lines.map(([p, qty, unit, price]) => Object.assign({ productId: p.id, name: p.name, unit: unit || p.unit, qty, price }, unit && unit !== p.unit ? { factor: unitDef(p, unit).factor } : {})) }, extra);
+      state.orders.push(o);
+      return o;
+    };
+    const lastPo = state.purchases.slice().sort((a, b) => a.date.localeCompare(b.date)).slice(-1)[0];
+    if (lastPo) {
+      const o = mkOrder(addDays(lastPo.date, -3), lastPo.date, lastPo.party || 'Pemasok', lastPo.warehouseId, lastPo.items.map((i) => [product(i.productId), i.qty, i.unit, i.price]));
+      lastPo.orderId = o.id;
+    }
+    const P = state.products;
+    const part = mkOrder(addDays(t, -6), addDays(t, -2), 'CV Sumber Pangan', defaultWh(), [[P[0], 10, '', 62000], [P[2], 30, '', 14500]]);
+    const rcv = commitInvoice('purchase', { date: addDays(t, -2), party: 'CV Sumber Pangan', items: [{ productId: P[0].id, qty: 10, price: 62000 }, { productId: P[2].id, qty: 12, price: 14500 }],
+      discount: 0, method: 'Transfer', credit: false, warehouseId: defaultWh(), note: 'Penerimaan ' + part.no, extra: { orderId: part.id } });
+    void rcv;
+    mkOrder(addDays(t, -5), addDays(t, -1), 'PT Indofood Distributor', defaultWh(), [[P[5], 3, 'dus', 110000]], { note: 'Kirim pagi' });
+    mkOrder(t, addDays(t, 4), 'UD Kopi Nusantara', defaultWh(), [[P[3], 24, '', 18000], [P[4], 20, '', 6500]]);
     save();
   }
 
