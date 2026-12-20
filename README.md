@@ -9,6 +9,7 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 |---|---|
 | **Dashboard** | Saldo kas, penjualan & laba bulan ini, nilai persediaan, grafik arus kas 6 bulan, peringatan stok menipis |
 | **Data Barang** | Tambah/edit/hapus barang (SKU, kategori, satuan, harga beli/jual, margin, stok minimum), filter, export CSV, **impor massal dari Excel/Google Sheets/CSV** dengan pratinjau |
+| **Label Harga & Barcode** | Cetak label harga (3 ukuran) dengan barcode EAN-13 / Code 128 di kertas A4 atau printer label; harga grosir & satuan besar, buat barcode internal untuk barang tanpa kode, cetak langsung dari faktur pembelian |
 | **Aplikasi Offline (PWA)** | Bisa dipasang di HP/laptop seperti aplikasi biasa dan tetap jalan tanpa internet; penanda offline, permintaan penyimpanan permanen, info ukuran data, dan pengingat backup |
 | **Member & Poin** | Daftar member dengan no. kartu, poin otomatis dari belanja di kasir, tukar poin jadi potongan, riwayat & koreksi poin, kartu member siap cetak, info poin via WhatsApp, pengingat ulang tahun |
 | **Shift Kasir & Laci** | Buka shift dengan modal awal, catat uang diambil/ditambah ke laci, tutup shift dengan hitung uang per pecahan; selisih lebih/kurang otomatis, laporan shift thermal, dan riwayat shift per kasir |
@@ -102,6 +103,27 @@ Ada di **Laporan**, mengikuti periode yang dipilih.
 - **Jam ramai**, untuk mengatur jadwal kasir atau promo happy hour.
 
 Angkanya sudah bersih dari diskon, promo, dan retur, jadi totalnya sama dengan laporan laba rugi.
+
+## Cetak Label Harga & Barcode
+
+1. Buka **Data Barang → 🏷 Label**.
+2. Isi jumlah label per barang (tombol −/+), atau pakai **+1 semua** / **= stok** (jumlah label = stok, dalam satuan baris itu). Setiap satuan besar (mis. dus) punya baris sendiri dengan harga dan barcodenya.
+3. Pilih ukuran label:
+   - **Kecil 38×25 mm** — label tempel di kemasan.
+   - **Sedang 50×30 mm** — ukuran umum printer label.
+   - **Label rak 70×38 mm** — untuk tepi rak, harga lebih besar.
+4. Pilih kertas: **A4** (label diberi garis potong, jumlah per lembar dihitung otomatis) atau **Printer label / roll** (satu label per halaman, ukuran halaman sama dengan label).
+5. Centang isi label: barcode, harga grosir, nama toko, tanggal cetak. Pilihan terakhir diingat.
+6. Klik **🖨 Cetak**.
+
+Barcode yang dicetak:
+- Barcode pabrik 13 digit yang valid → **EAN-13**.
+- Kode lain (barcode lain atau SKU) → **Code 128**.
+- Satuan besar memakai barcode satuannya sendiri.
+- Barang atau satuan yang belum punya kode bisa dibuatkan lewat tombol **Buat barcode untuk N baris**. Kodenya EAN-13 internal berawalan `20`, disimpan di data barang, dan langsung bisa di-scan di kasir.
+- Jika kodenya terlalu panjang untuk ukuran label, muncul peringatan agar memilih label yang lebih besar, karena garisnya jadi terlalu rapat untuk scanner.
+
+Setelah barang datang, buka faktur pembelian dan klik **🏷 Label**. Daftar label langsung terisi: satu label per satuan dasar yang diterima (mis. 2 dus isi 24 = 48 label pcs).
 
 ## Pasang sebagai Aplikasi & Mode Offline
 

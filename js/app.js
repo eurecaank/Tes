@@ -1035,6 +1035,7 @@
         <select id="stockFilter"><option value="">Semua stok</option><option value="low">Stok menipis</option><option value="out">Stok habis</option></select>
         ${multiWh() ? `<select id="whf"><option value="">Semua gudang</option>${warehouses().map((w) => `<option value="${w.id}">${esc(w.name)}</option>`).join('')}</select>` : ''}
         <span class="spacer"></span>
+        <button class="btn" id="labelBtn" title="Cetak label harga & barcode">🏷 Label</button>
         <button class="btn" id="importBtn" title="Impor dari Excel / CSV">⬆ Impor</button>
         <button class="btn" id="exportBtn" title="Export CSV">⬇ Export</button>
         <button class="btn btn-primary" id="addBtn">+ Barang</button>
@@ -1075,6 +1076,7 @@
     ['q', 'cat', 'stockFilter', 'whf'].forEach((id) => $('#' + id) && $('#' + id).addEventListener('input', draw));
     $('#addBtn').onclick = () => productForm();
     $('#importBtn').onclick = () => importModal();
+    $('#labelBtn').onclick = () => labelModal();
     $('#exportBtn').onclick = () => {
       const whs = multiWh() ? warehouses() : [];
       const rows = [['SKU', 'Barcode', 'Nama', 'Kategori', 'Satuan', 'Harga Beli', 'Harga Jual', 'Stok Total', ...whs.map((w) => 'Stok ' + w.name), 'Stok Minimum', 'Nilai Stok', 'Harga Grosir']];
@@ -1096,6 +1098,222 @@
         save(); render(); toast('Barang dihapus');
       }
     };
+  }
+
+  // ---------- Barcode (SVG, tanpa pustaka) ----------
+  // EAN-13 untuk kode 13 digit yang valid (barcode pabrik), selain itu Code 128 (B, atau C untuk angka genap).
+  const C128 = ('212222 222122 222221 121223 121322 131222 122213 122312 132212 221213 221312 231212 112232 122132 122231 113222 123122 123221 223211 221132 '
+    + '221231 213212 223112 312131 311222 321122 321221 312212 322112 322211 212123 212321 232121 111323 131123 131321 112313 132113 132311 211313 '
+    + '231113 231311 112133 112331 132131 113123 113321 133121 313121 211331 231131 213113 213311 213131 311123 311321 331121 312113 312311 332111 '
+    + '314111 221411 431111 111224 111422 121124 121421 141122 141221 112214 112412 122114 122411 142112 142211 241211 221114 413111 241112 134111 '
+    + '111242 121142 121241 114212 124112 124211 411212 421112 421211 212141 214121 412121 111143 111341 131141 114113 114311 411113 411311 113141 '
+    + '114131 311141 411131 211412 211214 211232 2331112').split(' ');
+  const EAN_L = ['0001101', '0011001', '0010011', '0111101', '0100011', '0110001', '0101111', '0111011', '0110111', '0001011'];
+  const EAN_G = ['0100111', '0110011', '0011011', '0100001', '0011101', '0111001', '0000101', '0010001', '0001001', '0010111'];
+  const EAN_P = ['LLLLLL', 'LLGLGG', 'LLGGLG', 'LLGGGL', 'LGLLGG', 'LGGLLG', 'LGGGLL', 'LGLGLG', 'LGLGGL', 'LGGLGL'];
+  const eanCheck = (d12) => (10 - (d12.split('').reduce((a, c, i) => a + +c * (i % 2 ? 3 : 1), 0) % 10)) % 10;
+  const isEan13 = (s) => /^\d{13}$/.test(s) && eanCheck(s.slice(0, 12)) === +s[12];
+  /** Kode → deretan modul '1' (batang) / '0' (spasi), tanpa quiet zone. null bila tak bisa dikodekan. */
+  function barcodeModules(code) {
+    code = String(code || '');
+    if (isEan13(code)) {
+      const par = EAN_P[+code[0]];
+      let m = '101';
+      for (let i = 1; i <= 6; i++) m += (par[i - 1] === 'L' ? EAN_L : EAN_G)[+code[i]];
+      m += '01010';
+      for (let i = 7; i <= 12; i++) m += EAN_L[+code[i]].replace(/./g, (b) => (b === '1' ? '0' : '1'));
+      return { type: 'EAN-13', bits: m + '101' };
+    }
+    if (!code || /[^\x20-\x7e]/.test(code)) return null;
+    const useC = /^\d+$/.test(code) && code.length % 2 === 0 && code.length >= 4;
+    const vals = useC ? [105, ...code.match(/\d\d/g).map(Number)] : [104, ...[...code].map((ch) => ch.charCodeAt(0) - 32)];
+    const check = vals.reduce((a, v, i) => a + v * (i || 1), 0) % 103;
+    let bits = '';
+    [...vals, check, 106].forEach((v) => { [...C128[v]].forEach((w, i) => { bits += (i % 2 ? '0' : '1').repeat(+w); }); });
+    return { type: 'Code 128', bits };
+  }
+  /** SVG barcode selebar wMm × tinggi hMm (termasuk quiet zone). */
+  function barcodeSVG(code, wMm, hMm) {
+    const b = barcodeModules(code);
+    if (!b) return '';
+    const quiet = b.type === 'EAN-13' ? 9 : 10;
+    const n = b.bits.length + quiet * 2;
+    let x = quiet, rects = '';
+    b.bits.replace(/1+|0+/g, (run) => { if (run[0] === '1') rects += `<rect x="${x}" y="0" width="${run.length}" height="1"/>`; x += run.length; return run; });
+    return `<svg class="bc" viewBox="0 0 ${n} 1" preserveAspectRatio="none" width="${wMm}mm" height="${hMm}mm" shape-rendering="crispEdges" data-modules="${n}">${rects}</svg>`;
+  }
+  const moduleMm = (code, wMm) => { const b = barcodeModules(code); return b ? wMm / (b.bits.length + (b.type === 'EAN-13' ? 18 : 20)) : 0; };
+
+  // =========================================================
+  // CETAK LABEL HARGA & BARCODE
+  // =========================================================
+  const LABEL_SIZES = {
+    s: { name: 'Kecil 38×25 mm', w: 38, h: 25, bw: 32, bh: 7, title: 7, price: 12 },
+    m: { name: 'Sedang 50×30 mm', w: 50, h: 30, bw: 42, bh: 8, title: 8, price: 15 },
+    l: { name: 'Label rak 70×38 mm', w: 70, h: 38, bw: 50, bh: 9, title: 9.5, price: 22 },
+  };
+  const labelOpts = () => Object.assign({ size: 'm', paper: 'a4', barcode: true, grosir: true, store: false, date: false }, state.settings.labels || {});
+  /** Kode yang dicetak sebagai barcode: barcode satuan besar, barcode barang, atau SKU (hanya satuan dasar). */
+  const labelCode = (p, u) => (fac(u) > 1 ? u.barcode || '' : p.barcode || p.sku || '');
+  /** Barcode internal EAN-13 berawalan 20 (rentang untuk pemakaian di dalam toko), dijamin belum dipakai. */
+  function newInternalBarcode() {
+    const used = new Set();
+    state.products.forEach((p) => { if (p.barcode) used.add(p.barcode); unitsOf(p).forEach((u) => u.barcode && used.add(u.barcode)); });
+    for (let n = (state.settings.labelSeq || 0) + 1; ; n++) {
+      const d12 = '20' + String(n).padStart(10, '0');
+      const code = d12 + eanCheck(d12);
+      if (!used.has(code)) { state.settings.labelSeq = n; return code; }
+    }
+  }
+  function labelHTML(p, u, o) {
+    const z = LABEL_SIZES[o.size] || LABEL_SIZES.m;
+    const code = labelCode(p, u);
+    const base = fac(u) === 1;
+    const tiers = base && o.grosir && o.size !== 's' ? tiersOf(p) : [];
+    const bar = o.barcode && code ? barcodeSVG(code, z.bw, z.bh) : '';
+    const extras = (o.store ? 1 : 0) + (o.date ? 1 : 0) + (tiers.length ? 1 : 0) + (o.barcode ? 1 : 0);
+    const lines = o.size === 's' || (o.size === 'm' && extras >= 3) ? 1 : 2;
+    return `<div class="plabel plabel-${o.size}" style="width:${z.w}mm;height:${z.h}mm">
+      ${o.store ? `<div class="pl-store">${esc(state.settings.name)}</div>` : ''}
+      <div class="pl-name" style="font-size:${z.title}pt;-webkit-line-clamp:${lines}">${esc(p.name)}${base ? '' : ` <span class="pl-unit">(${esc(u.name)} isi ${fmtNum(u.factor)})</span>`}</div>
+      <div class="pl-price" style="font-size:${z.price}pt">${rupiah(unitPrice(p, u, 1))}<small>/${esc(u.name)}</small></div>
+      ${tiers.length ? `<div class="pl-tier">${tiers.slice(0, o.size === 'l' ? 3 : 2).map((t) => `≥${fmtNum(t.min)}: ${rupiah(t.price)}`).join(' · ')}</div>` : ''}
+      ${bar ? `<div class="pl-bar">${bar}<div class="pl-code">${esc(code)}</div></div>` : o.barcode ? '<div class="pl-code pl-nocode">tanpa barcode</div>' : ''}
+      ${o.date ? `<div class="pl-date">${fmtDate(today())}</div>` : ''}
+    </div>`;
+  }
+  function labelPrintCss(o) {
+    const z = LABEL_SIZES[o.size] || LABEL_SIZES.m;
+    return o.paper === 'roll'
+      ? `@page { size: ${z.w}mm ${z.h}mm; margin: 0; } #printRoot .label-sheet { display: block; } #printRoot .plabel { break-after: page; page-break-after: always; border: 0; margin: 0; }`
+      : '@page { size: A4; margin: 8mm; } #printRoot .label-sheet { display: flex; flex-wrap: wrap; align-content: flex-start; } #printRoot .plabel { border: 0.2mm dashed #999; }';
+  }
+
+  /** Modal pilih barang, jumlah & ukuran label, lalu cetak. preset: [{ productId, unit, qty }] */
+  function labelModal(preset) {
+    const o = labelOpts();
+    const rows = [];
+    state.products.slice().sort((a, b) => a.name.localeCompare(b.name)).forEach((p) => [unitDef(p), ...unitsOf(p)].forEach((u) => rows.push({ key: p.id + '|' + u.name, p, u })));
+    const qty = new Map();
+    (preset || []).forEach((x) => { const p = product(x.productId); if (p && x.qty > 0) { const k = p.id + '|' + (x.unit || p.unit); qty.set(k, (qty.get(k) || 0) + Math.ceil(x.qty)); } });
+    const cats = [...new Set(state.products.map((p) => p.category).filter(Boolean))].sort();
+    openModal('Cetak Label Harga & Barcode', `<div id="lbBox" class="lb-box">
+      <div class="lb-left">
+        <div class="toolbar" style="margin-bottom:8px">
+          <input type="search" id="lbQ" placeholder="Cari nama / SKU / barcode..." style="flex:1;min-width:150px">
+          <select id="lbCat"><option value="">Semua kategori</option>${cats.map((c) => `<option>${esc(c)}</option>`).join('')}</select>
+        </div>
+        <div class="toolbar" style="margin-bottom:6px;gap:6px">
+          <label class="inline"><input type="checkbox" id="lbSel"> Hanya yang dipilih</label>
+          <span class="spacer"></span>
+          <button type="button" class="btn btn-sm" id="lbAll" title="Beri 1 label untuk semua baris yang tampil">+1 semua</button>
+          <button type="button" class="btn btn-sm" id="lbStock" title="Jumlah label = stok (dalam satuan baris itu)">= stok</button>
+          <button type="button" class="btn btn-sm" id="lbClear">Kosongkan</button>
+        </div>
+        <div class="lb-list" id="lbList"></div>
+      </div>
+      <div class="lb-right">
+        <div class="form-grid" style="grid-template-columns:1fr 1fr">
+          <div><label>Ukuran label</label><select id="lbSize">${Object.entries(LABEL_SIZES).map(([k, z]) => `<option value="${k}" ${k === o.size ? 'selected' : ''}>${z.name}</option>`).join('')}</select></div>
+          <div><label>Kertas</label><select id="lbPaper"><option value="a4" ${o.paper === 'a4' ? 'selected' : ''}>A4 (potong sendiri)</option><option value="roll" ${o.paper === 'roll' ? 'selected' : ''}>Printer label / roll</option></select></div>
+        </div>
+        <div class="pick-list" style="margin:8px 0">
+          <label><input type="checkbox" id="lbBarcode" ${o.barcode ? 'checked' : ''}> Barcode</label>
+          <label><input type="checkbox" id="lbGrosir" ${o.grosir ? 'checked' : ''}> Harga grosir</label>
+          <label><input type="checkbox" id="lbStore" ${o.store ? 'checked' : ''}> Nama toko</label>
+          <label><input type="checkbox" id="lbDate" ${o.date ? 'checked' : ''}> Tanggal cetak</label>
+        </div>
+        <div class="muted" style="font-size:12px" id="lbInfo"></div>
+        <div class="lb-preview" id="lbPrev"></div>
+        <div class="form-actions" style="margin-top:10px">
+          <button type="button" class="btn" id="lbGen" hidden></button>
+          <span class="spacer"></span>
+          <button type="button" class="btn btn-primary" id="lbPrint">🖨 Cetak</button>
+        </div>
+      </div>
+    </div>`, (root) => {
+      const box = $('#lbBox', root);
+      const opts = () => ({ size: $('#lbSize', box).value, paper: $('#lbPaper', box).value, barcode: $('#lbBarcode', box).checked, grosir: $('#lbGrosir', box).checked, store: $('#lbStore', box).checked, date: $('#lbDate', box).checked });
+      const visible = () => {
+        const q = $('#lbQ', box).value.trim().toLowerCase();
+        const c = $('#lbCat', box).value;
+        const onlySel = $('#lbSel', box).checked;
+        return rows.filter((r) => (!c || r.p.category === c) && (!onlySel || qty.get(r.key) > 0) &&
+          (!q || r.p.name.toLowerCase().includes(q) || (r.p.sku || '').toLowerCase().includes(q) || labelCode(r.p, r.u).toLowerCase().includes(q)));
+      };
+      const chosen = () => rows.filter((r) => qty.get(r.key) > 0);
+      const drawList = () => {
+        const list = visible();
+        $('#lbList', box).innerHTML = list.length ? list.slice(0, 300).map((r) => {
+          const code = labelCode(r.p, r.u);
+          const n = qty.get(r.key) || 0;
+          return `<div class="lb-row ${n ? 'on' : ''}" data-k="${esc(r.key)}">
+            <div class="lb-name"><strong>${esc(r.p.name)}</strong>${fac(r.u) > 1 ? ` <span class="badge">${esc(r.u.name)}</span>` : ''}
+              <div class="muted">${rupiah(unitPrice(r.p, r.u, 1))}/${esc(r.u.name)} · ${code ? esc(code) : '<span class="text-red">belum ada barcode</span>'}</div></div>
+            <div class="lb-qty"><button type="button" class="btn btn-sm" data-d="-1">−</button><input type="number" min="0" step="1" value="${n || ''}" placeholder="0"><button type="button" class="btn btn-sm" data-d="1">+</button></div>
+          </div>`;
+        }).join('') + (list.length > 300 ? `<div class="muted" style="padding:6px">…${list.length - 300} baris lagi, persempit pencarian.</div>` : '')
+          : '<div class="empty">Tidak ada barang yang cocok.</div>';
+      };
+      const drawPrev = () => {
+        const o2 = opts();
+        const ch = chosen();
+        const total = ch.reduce((a, r) => a + qty.get(r.key), 0);
+        const z = LABEL_SIZES[o2.size];
+        const perPage = Math.floor(194 / z.w) * Math.floor(281 / z.h);
+        const noCode = o2.barcode ? ch.filter((r) => !labelCode(r.p, r.u)) : [];
+        const thin = o2.barcode ? ch.filter((r) => { const c = labelCode(r.p, r.u); return c && moduleMm(c, z.bw) < 0.19; }) : [];
+        $('#lbInfo', box).innerHTML = total
+          ? `<strong>${fmtNum(total)} label</strong> dari ${fmtNum(ch.length)} barang${o2.paper === 'a4' ? ` · ±${fmtNum(Math.ceil(total / perPage))} lembar A4 (${perPage} label/lembar)` : ''}`
+            + (noCode.length ? `<div class="text-red">${noCode.length} baris belum punya barcode.</div>` : '')
+            + (thin.length ? `<div class="text-red">Kode ${thin.map((r) => esc(labelCode(r.p, r.u))).slice(0, 3).join(', ')} terlalu panjang untuk ukuran ini — garis barcode bisa sulit dipindai. Pilih label lebih besar.</div>` : '')
+          : 'Isi jumlah label pada barang yang ingin dicetak.';
+        $('#lbPrev', box).innerHTML = ch.length ? `<div class="label-sheet">${ch.slice(0, 6).map((r) => labelHTML(r.p, r.u, o2)).join('')}</div>` : '';
+        const gen = $('#lbGen', box);
+        gen.hidden = !noCode.length;
+        gen.textContent = `Buat barcode untuk ${noCode.length} baris`;
+        gen.title = 'Membuat kode EAN-13 internal (awalan 20) dan menyimpannya di data barang, agar bisa di-scan di kasir.';
+        $('#lbPrint', box).disabled = !total;
+      };
+      const setQty = (k, n) => { n = Math.max(0, Math.floor(n) || 0); if (n) qty.set(k, n); else qty.delete(k); };
+      box.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-d]');
+        if (b) {
+          const row = b.closest('.lb-row');
+          setQty(row.dataset.k, (qty.get(row.dataset.k) || 0) + +b.dataset.d);
+          $('input', row).value = qty.get(row.dataset.k) || '';
+          row.classList.toggle('on', qty.has(row.dataset.k));
+          drawPrev();
+        }
+      });
+      box.addEventListener('input', (e) => {
+        const row = e.target.closest('.lb-row');
+        if (row) { setQty(row.dataset.k, +e.target.value); row.classList.toggle('on', qty.has(row.dataset.k)); drawPrev(); return; }
+        if (['lbQ', 'lbCat', 'lbSel'].includes(e.target.id)) drawList();
+        else drawPrev();
+      });
+      $('#lbAll', box).onclick = () => { visible().forEach((r) => setQty(r.key, (qty.get(r.key) || 0) + 1)); drawList(); drawPrev(); };
+      $('#lbStock', box).onclick = () => { visible().forEach((r) => setQty(r.key, Math.floor(stockAt(r.p) / fac(r.u) + 1e-9))); drawList(); drawPrev(); };
+      $('#lbClear', box).onclick = () => { qty.clear(); drawList(); drawPrev(); };
+      $('#lbGen', box).onclick = () => {
+        const list = chosen().filter((r) => !labelCode(r.p, r.u));
+        if (!list.length || !confirm(`Buat kode barcode internal untuk ${list.length} baris? Kode disimpan di data barang dan bisa langsung di-scan di kasir.`)) return;
+        list.forEach((r) => {
+          const code = newInternalBarcode();
+          if (fac(r.u) > 1) r.u.barcode = code; else r.p.barcode = code;
+        });
+        logAct(`Membuat ${list.length} barcode internal`);
+        save(); drawList(); drawPrev(); toast('Barcode dibuat');
+      };
+      $('#lbPrint', box).onclick = () => {
+        const o2 = opts();
+        state.settings.labels = o2; save();
+        const html = chosen().map((r) => labelHTML(r.p, r.u, o2).repeat(qty.get(r.key))).join('');
+        printHTML(`<div class="label-sheet">${html}</div>`, labelPrintCss(o2));
+      };
+      drawList(); drawPrev();
+      if (preset && preset.length) { $('#lbSel', box).checked = true; drawList(); }
+    }, true);
   }
 
   // =========================================================
@@ -2705,11 +2923,12 @@
         ${isSale ? '<p style="text-align:center" class="muted">Terima kasih atas pembelian Anda!</p>' : ''}
       </div>
       ${paymentSection(inv, kind)}
-      <div class="form-actions no-print"><button class="btn" data-close>Tutup</button>${returnableLines(inv).length ? '<button class="btn" id="returnBtn">↩ Retur</button>' : ''}${isSale ? '<button class="btn" id="receiptBtn">🧾 Cetak Struk</button>' : ''}<button class="btn btn-primary" id="printBtn">🖨 Cetak Faktur</button></div>`,
+      <div class="form-actions no-print"><button class="btn" data-close>Tutup</button>${returnableLines(inv).length ? '<button class="btn" id="returnBtn">↩ Retur</button>' : ''}${isSale ? '<button class="btn" id="receiptBtn">🧾 Cetak Struk</button>' : canPage('produk') ? '<button class="btn" id="labelInvBtn" title="Cetak label harga untuk barang yang baru datang">🏷 Label</button>' : ''}<button class="btn btn-primary" id="printBtn">🖨 Cetak Faktur</button></div>`,
     (root) => {
       $('#printBtn', root).onclick = () => printHTML($('.print-area', root).outerHTML);
       if ($('#receiptBtn', root)) $('#receiptBtn', root).onclick = () => printReceipt(receiptHTML(inv, true));
       if ($('#returnBtn', root)) $('#returnBtn', root).onclick = () => returnForm(kind, inv);
+      if ($('#labelInvBtn', root)) $('#labelInvBtn', root).onclick = () => labelModal(inv.items.filter((i) => product(i.productId)).map((i) => ({ productId: i.productId, qty: bq(i) })));
       bindPaymentSection(root, kind, inv, () => viewInvoice(kind, inv));
     });
   }
