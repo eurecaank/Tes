@@ -491,3 +491,11 @@ label.chip { margin: 0; font-weight: 400; }
 .pl-date { font-size: 5.5pt; color: #444; text-align: right; }
 .plabel > * { flex-shrink: 0; }
 .plabel-l .pl-price { margin-top: auto; }
+
+/* ---------- Kedaluwarsa (ED) ---------- */
+.text-amber { color: #b45309; }
+.exp-in { display: flex; align-items: center; gap: 6px; margin: 4px 0 0; font-size: 12px; font-weight: 500; color: var(--muted); }
+.exp-in[hidden] { display: none; }
+.exp-in input { width: auto; padding: 4px 6px; font-size: 13px; }
+tr.row-exp td { background: #fef2f2; }
+.exp-remind { background: #fef2f2; border-color: #fca5a5; color: #991b1b; }

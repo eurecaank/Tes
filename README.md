@@ -9,6 +9,7 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 |---|---|
 | **Dashboard** | Saldo kas, penjualan & laba bulan ini, nilai persediaan, grafik arus kas 6 bulan, peringatan stok menipis |
 | **Data Barang** | Tambah/edit/hapus barang (SKU, kategori, satuan, harga beli/jual, margin, stok minimum), filter, export CSV, **impor massal dari Excel/Google Sheets/CSV** dengan pratinjau |
+| **Kedaluwarsa (ED) per Batch** | Catat tanggal kedaluwarsa saat pembelian, daftar batch per gudang dengan status lewat/segera/aman, peringatan di dashboard, menu & kasir, buang stok kedaluwarsa, promo cuci stok sekali klik, transfer ikut memindahkan batch |
 | **Label Harga & Barcode** | Cetak label harga (3 ukuran) dengan barcode EAN-13 / Code 128 di kertas A4 atau printer label; harga grosir & satuan besar, buat barcode internal untuk barang tanpa kode, cetak langsung dari faktur pembelian |
 | **Aplikasi Offline (PWA)** | Bisa dipasang di HP/laptop seperti aplikasi biasa dan tetap jalan tanpa internet; penanda offline, permintaan penyimpanan permanen, info ukuran data, dan pengingat backup |
 | **Member & Poin** | Daftar member dengan no. kartu, poin otomatis dari belanja di kasir, tukar poin jadi potongan, riwayat & koreksi poin, kartu member siap cetak, info poin via WhatsApp, pengingat ulang tahun |
@@ -103,6 +104,29 @@ Ada di **Laporan**, mengikuti periode yang dipilih.
 - **Jam ramai**, untuk mengatur jadwal kasir atau promo happy hour.
 
 Angkanya sudah bersih dari diskon, promo, dan retur, jadi totalnya sama dengan laporan laba rugi.
+
+## Tanggal Kedaluwarsa (ED)
+
+1. Aktifkan pelacakan di **Data Barang → Edit → Lacak tanggal kedaluwarsa (ED)**. Pada barang baru, bisa langsung diisi ED stok awal.
+2. Saat mencatat **Pembelian**, kolom **ED** muncul di bawah nama barang. Jika ED barang yang dilacak lupa diisi, aplikasi minta konfirmasi dulu.
+3. Stok lama yang belum punya tanggal: buka **Kedaluwarsa → + Catat ED** (atau tombol **Catat ED** pada baris "Belum ada ED"). Isi tanggal dan jumlahnya.
+
+Menu **⏳ Kedaluwarsa** menampilkan setiap batch per gudang dengan statusnya:
+- **Lewat** (merah) — sudah kedaluwarsa.
+- **Segera** (kuning) — ED tinggal ≤ 30 hari. Batas hari bisa diubah di halaman ini.
+- **Aman** (hijau).
+
+Tindakan per batch:
+- **🏷 Promo** membuka form promo diskon untuk barang itu, berlaku sampai tanggal ED-nya.
+- **Buang** mengeluarkan stok dari batch itu dan mencatatnya di Mutasi Stok sebagai penyesuaian keluar.
+- **Ubah** memperbaiki tanggal ED atau menghapus catatan ED.
+
+Peringatan muncul di beberapa tempat:
+- Dashboard dan angka merah di menu Kedaluwarsa.
+- **ED terdekat** di Data Barang.
+- Di kasir, saat barang yang punya stok kedaluwarsa dimasukkan ke keranjang.
+
+Cara menghitung sisa: aplikasi menganggap barang dengan ED paling dekat **keluar lebih dulu (FEFO)**. Karena itu penjualan, retur, dan stok opname tidak perlu memilih batch. Sisa tiap batch dihitung dari stok yang ada. Transfer antar gudang memindahkan batch yang ED-nya paling dekat, dan membatalkan transfer mengembalikannya.
 
 ## Cetak Label Harga & Barcode
 
