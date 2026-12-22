@@ -1917,9 +1917,9 @@
             <select id="hlSort">${[['value', 'Urut: Nilai stok terbesar'], ['doi', 'Urut: Stok paling lama habis'], ['revenue', 'Urut: Penjualan terbesar'], ['turn', 'Urut: Perputaran tercepat'], ['name', 'Urut: Nama']].map((o) => `<option value="${o[0]}" ${o[0] === v.sort ? 'selected' : ''}>${o[1]}</option>`).join('')}</select>
           </div>
           <div class="table-wrap"><table>
-            <thead><tr><th>Barang</th><th class="num">Stok</th><th class="num">Nilai Stok</th><th class="num">Terjual ${v.days} hr</th><th class="num">Stok Cukup</th><th class="num">Perputaran</th><th>Terakhir Terjual</th><th>Status</th><th></th></tr></thead>
+            <thead><tr><th>Barang</th><th class="num">Stok</th><th class="num">Nilai Stok</th><th class="num">Terjual ${v.days} hr</th><th class="num">Stok Cukup</th><th class="num">Perputaran</th><th>Terakhir Terjual</th><th></th></tr></thead>
             <tbody>${shown.length ? shown.map((r, i) => `<tr>
-              <td style="white-space:normal;min-width:160px"><strong>${esc(r.p.name)}</strong> <span class="abc abc-${r.abc}" title="Kelas ${r.abc}: ${r.abc === 'A' ? 'penyumbang utama penjualan' : r.abc === 'B' ? 'penyumbang menengah' : 'penyumbang kecil'}">${r.abc}</span>
+              <td style="white-space:normal;min-width:190px"><strong>${esc(r.p.name)}</strong> <span class="abc abc-${r.abc}" title="Kelas ${r.abc}: ${r.abc === 'A' ? 'penyumbang utama penjualan' : r.abc === 'B' ? 'penyumbang menengah' : 'penyumbang kecil'}">${r.abc}</span> <span class="badge ${HEALTH_ST[r.st][1]}">${HEALTH_ST[r.st][0]}</span>
                 <div class="muted" style="font-size:11px">${esc(r.p.sku)}${r.p.category ? ' · ' + esc(r.p.category) : ''}${r.revenue > 0 ? ' · ' + fmtPct(r.share) + ' penjualan' : ''}</div></td>
               <td class="num">${fmtNum(r.stock)} ${esc(r.p.unit)}</td>
               <td class="num">${rupiah(r.value)}</td>
@@ -1927,9 +1927,8 @@
               <td class="num">${r.stock <= 0 ? '<span class="muted">—</span>' : r.doi === null ? '<span class="muted">tak terhingga</span>' : `<span class="${r.st === 'slow' ? 'text-amber' : r.st === 'fast' ? 'text-blue' : ''}">${fmtDays(r.doi)}</span>`}</td>
               <td class="num">${r.turn === null ? '<span class="muted">—</span>' : r.turn.toLocaleString('id-ID', { maximumFractionDigits: 1 }) + '×/thn'}</td>
               <td style="font-size:13px">${r.lastSale ? `${fmtDate(r.lastSale)}<div class="muted" style="font-size:11px">${fmtNum(daysBetween(r.lastSale, today()))} hari lalu</div>` : '<span class="muted">belum pernah</span>'}</td>
-              <td><span class="badge ${HEALTH_ST[r.st][1]}">${HEALTH_ST[r.st][0]}</span></td>
               <td class="actions">${(r.st === 'slow' || r.st === 'dead') && canPage('promo') ? `<button class="btn btn-sm" data-promo="${i}" title="Buat promo agar stok cepat berputar">🏷 Promo</button>` : ''}${(r.st === 'out' || r.st === 'fast') && r.avg > 0 && canPage('pesanan') ? `<button class="btn btn-sm" data-order="${i}" title="Buat pesanan pembelian">📝 Pesan</button>` : ''}</td></tr>`).join('')
-              : '<tr><td colspan="9" class="empty">Tidak ada barang yang cocok.</td></tr>'}</tbody>
+              : '<tr><td colspan="8" class="empty">Tidak ada barang yang cocok.</td></tr>'}</tbody>
           </table></div>
           ${list.length > LIMIT ? `<div class="mt"><button class="btn btn-sm" id="hlAll">${v.all ? 'Tampilkan ' + LIMIT + ' teratas' : 'Tampilkan semua (' + fmtNum(list.length) + ')'}</button></div>` : ''}
           <p class="muted" style="font-size:12px;margin-bottom:0"><strong>Stok cukup</strong> = stok sekarang ÷ rata-rata terjual per hari selama ${v.days} hari terakhir. <strong>Perputaran</strong> = berapa kali stok sebesar sekarang habis terjual dalam setahun (makin tinggi makin sehat). <strong>Segera habis</strong>: stok tinggal cukup ≤ 14 hari · <strong>Lambat</strong>: stok cukup &gt; ${fmtNum(state.settings.slowDays || 90)} hari · <strong>Tidak laku</strong>: tidak terjual sama sekali dalam ${v.days} hari. Kelas ABC dari pendapatan periode: A = barang yang bersama-sama menyumbang 80% penjualan.</p>
