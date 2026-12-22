@@ -50,6 +50,7 @@
       planDays: 30, // acuan rata-rata penjualan untuk rencana belanja (hari)
       planCover: 14, // stok diharapkan cukup untuk N hari
       expWarnDays: 30, // peringatan kedaluwarsa (hari sebelum ED)
+      slowDays: 90, // barang 'lambat' bila stok cukup lebih dari N hari
       receiptFooter: 'Terima kasih atas kunjungan Anda\nBarang yang sudah dibeli tidak dapat ditukar',
       receiptLogo: true,
       autoPrintReceipt: false,
@@ -534,7 +535,7 @@
     owner: { label: 'Pemilik', pages: '*', perms: ['delete', 'profit', 'allRecap', 'users', 'system'] },
     admin: { label: 'Admin', pages: '*', perms: ['delete', 'profit', 'allRecap'] },
     kasir: { label: 'Kasir', pages: ['kasir', 'member', 'penjualan', 'retur', 'piutang'], perms: [] },
-    gudang: { label: 'Staf Gudang', pages: ['produk', 'gudang', 'transfer', 'opname', 'stok', 'kedaluwarsa', 'belanja', 'pesanan', 'pembelian', 'retur'], perms: [] },
+    gudang: { label: 'Staf Gudang', pages: ['produk', 'gudang', 'transfer', 'opname', 'stok', 'kedaluwarsa', 'analisisstok', 'belanja', 'pesanan', 'pembelian', 'retur'], perms: [] },
   };
   const ROLE_DESC = {
     owner: 'Semua menu, kelola pengguna, backup & reset',
@@ -878,6 +879,7 @@
     produk: { title: 'Data Barang', render: renderProducts },
     stok: { title: 'Mutasi Stok', render: renderStock },
     kedaluwarsa: { title: 'Kedaluwarsa (ED)', render: renderExpiry },
+    analisisstok: { title: 'Analisis Stok', render: renderHealth },
     belanja: { title: 'Rencana Belanja', render: renderPlan },
     opname: { title: 'Stok Opname', render: renderOpnames },
     gudang: { title: 'Gudang & Lokasi Stok', render: renderWarehouses },
@@ -1807,6 +1809,168 @@
       on('poDel', () => { if (!allowDel(`Hapus pesanan ${o.no}?`)) return; state.orders = state.orders.filter((x) => x !== o); save(); closeModal(); render(); toast('Pesanan dihapus'); });
       box.addEventListener('click', (e) => { const a = e.target.closest('[data-inv]'); if (a) { e.preventDefault(); viewInvoice('purchase', state.purchases.find((x) => x.id === a.dataset.inv)); } });
     }, true);
+  }
+
+
+  // =========================================================
+  // ANALISIS STOK: PERPUTARAN, HARI PERSEDIAAN, KELAS ABC
+  // =========================================================
+  const HEALTH_ST = {
+    out: ['Habis', 'badge-red', '#dc2626'],
+    fast: ['Segera habis', 'badge-blue', '#2563eb'],
+    normal: ['Normal', 'badge-green', '#16a34a'],
+    slow: ['Lambat', 'badge-yellow', '#d97706'],
+    dead: ['Tidak laku', 'badge-gray', '#6b7280'],
+  };
+  /**
+   * Kondisi stok tiap barang pada `days` hari terakhir. Penjualan bersih (dikurangi retur).
+   * Hari persediaan = stok ÷ rata-rata terjual per hari; perputaran = (terjual per tahun) ÷ stok.
+   * Kelas ABC dari pendapatan periode: A = penyumbang 80% pertama, B = 15% berikutnya, C = sisanya.
+   */
+  function stockHealth(days, wh) {
+    const slow = state.settings.slowDays || 90, fastDays = 14;
+    const from = addDays(today(), -(days - 1)), to = today();
+    const vel = salesVelocity(days, wh);
+    const rev = {}, prof = {}, lastSale = {}, lastBuy = {};
+    salesLines(from, to).forEach((l) => { rev[l.pid] = (rev[l.pid] || 0) + l.revenue; prof[l.pid] = (prof[l.pid] || 0) + l.revenue - l.cogs; });
+    state.sales.forEach((s) => { if (wh && s.warehouseId !== wh) return; s.items.forEach((i) => { if ((lastSale[i.productId] || '') < s.date) lastSale[i.productId] = s.date; }); });
+    state.purchases.forEach((s) => s.items.forEach((i) => { if ((lastBuy[i.productId] || '') < s.date) lastBuy[i.productId] = s.date; }));
+    const rows = state.products.map((p) => {
+      const stock = Math.max(0, stockAt(p, wh));
+      const avg = vel[p.id] || 0;
+      const sold = round2(avg * days);
+      const doi = avg > 0 ? stock / avg : null;
+      const turn = avg > 0 && stock > 0 ? (avg * 365) / stock : null;
+      const st = stock <= 0 ? 'out' : avg <= 0 ? 'dead' : doi > slow ? 'slow' : doi <= fastDays ? 'fast' : 'normal';
+      return { p, stock, value: round2(stock * p.buyPrice), avg, sold, doi, turn, st, revenue: round2(rev[p.id] || 0), profit: round2(prof[p.id] || 0),
+        lastSale: lastSale[p.id] || '', lastBuy: lastBuy[p.id] || '', abc: 'C' };
+    });
+    const total = rows.reduce((a, r) => a + Math.max(0, r.revenue), 0);
+    let cum = 0;
+    rows.filter((r) => r.revenue > 0).sort((a, b) => b.revenue - a.revenue).forEach((r) => {
+      r.abc = total > 0 && cum / total < 0.8 ? 'A' : total > 0 && cum / total < 0.95 ? 'B' : 'C';
+      cum += r.revenue;
+    });
+    rows.forEach((r) => { r.share = total > 0 ? Math.max(0, r.revenue) / total : 0; });
+    return rows;
+  }
+
+  let healthView = { days: 90, wh: '', cat: '', st: '', abc: '', q: '', sort: 'value', all: false };
+  function renderHealth(el) {
+    const v = healthView;
+    if (v.wh && !warehouse(v.wh)) v.wh = '';
+    const cats = [...new Set(state.products.map((p) => p.category).filter(Boolean))].sort();
+    el.innerHTML = `<div id="hlPage">
+      <div class="toolbar">
+        <label class="inline">Acuan <select id="hlDays">${[30, 60, 90, 180, 365].map((d) => `<option value="${d}" ${d === v.days ? 'selected' : ''}>${d} hari terakhir</option>`).join('')}</select></label>
+        ${multiWh() ? `<select id="hlWh"><option value="">Semua gudang</option>${warehouses().map((w) => `<option value="${w.id}" ${w.id === v.wh ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>` : ''}
+        <label class="inline" title="Barang dianggap lambat bila stoknya cukup lebih dari sekian hari">Lambat bila stok &gt; <input id="hlSlow" type="number" min="15" max="730" value="${state.settings.slowDays || 90}" style="width:68px"> hari</label>
+        <span class="spacer"></span>
+        <button class="btn btn-sm" id="hlCsv">⬇ CSV</button>
+      </div>
+      <div id="hlBody"></div></div>`;
+    const box = $('#hlPage', el);
+    const P = can('profit');
+    const draw = () => {
+      const rows = stockHealth(v.days, v.wh);
+      const totVal = rows.reduce((a, r) => a + r.value, 0);
+      const byStatus = Object.keys(HEALTH_ST).map((k) => { const xs = rows.filter((r) => r.st === k); return { k, n: xs.length, val: round2(xs.reduce((a, r) => a + r.value, 0)) }; });
+      const stuck = byStatus.filter((x) => x.k === 'dead' || x.k === 'slow').reduce((a, x) => a + x.val, 0);
+      const cogsDay = rows.reduce((a, r) => a + r.avg * r.p.buyPrice, 0);
+      const doiAll = cogsDay > 0 ? totVal / cogsDay : null;
+      const A = rows.filter((r) => r.abc === 'A');
+      const aShare = A.reduce((a, r) => a + r.share, 0);
+      const fmtDays = (d) => (d === null ? '—' : d >= 999 ? '> 999 hari' : fmtNum(Math.round(d)) + ' hari');
+      const q = v.q.trim().toLowerCase();
+      let list = rows.filter((r) => (r.stock > 0 || r.avg > 0) && (!v.cat || r.p.category === v.cat) && (!v.st || r.st === v.st) && (!v.abc || r.abc === v.abc)
+        && (!q || r.p.name.toLowerCase().includes(q) || (r.p.sku || '').toLowerCase().includes(q)));
+      const sorters = {
+        value: (a, b) => b.value - a.value,
+        doi: (a, b) => (b.doi ?? (b.stock > 0 ? 1e9 : -1)) - (a.doi ?? (a.stock > 0 ? 1e9 : -1)),
+        revenue: (a, b) => b.revenue - a.revenue,
+        turn: (a, b) => (b.turn ?? -1) - (a.turn ?? -1),
+        name: (a, b) => a.p.name.localeCompare(b.p.name),
+      };
+      list.sort(sorters[v.sort] || sorters.value);
+      healthView.rows = list;
+      const LIMIT = 30, shown = v.all ? list : list.slice(0, LIMIT);
+      $('#hlBody', box).innerHTML = `
+        <div class="grid grid-4">
+          <div class="card"><div class="stat-label">Nilai Persediaan</div><div class="stat-value">${rupiah(totVal)}</div><div class="stat-sub">${fmtNum(rows.filter((r) => r.stock > 0).length)} barang ada stok</div></div>
+          <div class="card"><div class="stat-label">Modal Tertahan</div><div class="stat-value ${stuck > 0 ? 'text-amber' : ''}">${rupiah(stuck)}</div><div class="stat-sub">${totVal > 0 ? fmtPct(stuck / totVal) : '—'} dari persediaan · barang lambat &amp; tidak laku</div></div>
+          <div class="card"><div class="stat-label">Rata-rata Stok Bertahan</div><div class="stat-value">${fmtDays(doiAll)}</div><div class="stat-sub">${doiAll ? `perputaran ± ${(365 / doiAll).toLocaleString('id-ID', { maximumFractionDigits: 1 })}× setahun` : 'belum ada penjualan'}</div></div>
+          <div class="card"><div class="stat-label">Barang Kelas A</div><div class="stat-value">${fmtNum(A.length)} barang</div><div class="stat-sub">menyumbang ${fmtPct(aShare)} penjualan · jangan sampai habis</div></div>
+        </div>
+        <div class="card mt">
+          <div class="toolbar" style="margin-bottom:8px"><h3 style="margin:0">Sebaran Nilai Persediaan</h3></div>
+          ${totVal > 0 ? `<div class="hl-stack" role="img" aria-label="Sebaran nilai persediaan per status">${byStatus.filter((x) => x.val > 0).map((x) => `<span style="width:${(x.val / totVal) * 100}%;background:${HEALTH_ST[x.k][2]}" title="${HEALTH_ST[x.k][0]}: ${rupiah(x.val)} (${fmtPct(x.val / totVal)})"></span>`).join('')}</div>` : ''}
+          <div class="hl-legend">${byStatus.filter((x) => x.k !== 'out').map((x) => `<button class="hl-leg ${v.st === x.k ? 'active' : ''}" data-st="${x.k}"><i style="background:${HEALTH_ST[x.k][2]}"></i><span><strong>${HEALTH_ST[x.k][0]}</strong> · ${fmtNum(x.n)} barang<br>${rupiah(x.val)}${totVal > 0 ? ` <small>(${fmtPct(x.val / totVal)})</small>` : ''}</span></button>`).join('')}
+            <button class="hl-leg ${v.st === 'out' ? 'active' : ''}" data-st="out"><i style="background:${HEALTH_ST.out[2]}"></i><span><strong>Habis</strong> · ${fmtNum(byStatus.find((x) => x.k === 'out').n)} barang<br><small>${fmtNum(rows.filter((r) => r.st === 'out' && r.avg > 0).length)} masih dicari pembeli</small></span></button></div>
+        </div>
+        <div class="card mt">
+          <div class="toolbar">
+            <input type="search" id="hlQ" placeholder="Cari barang..." value="${esc(v.q)}">
+            <select id="hlCat"><option value="">Semua kategori</option>${cats.map((c) => `<option ${c === v.cat ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+            <select id="hlSt"><option value="">Semua status</option>${Object.entries(HEALTH_ST).map(([k, s]) => `<option value="${k}" ${k === v.st ? 'selected' : ''}>${s[0]}</option>`).join('')}</select>
+            <select id="hlAbc"><option value="">Semua kelas</option>${['A', 'B', 'C'].map((k) => `<option ${k === v.abc ? 'selected' : ''}>${k}</option>`).join('')}</select>
+            <span class="spacer"></span>
+            <select id="hlSort">${[['value', 'Urut: Nilai stok terbesar'], ['doi', 'Urut: Stok paling lama habis'], ['revenue', 'Urut: Penjualan terbesar'], ['turn', 'Urut: Perputaran tercepat'], ['name', 'Urut: Nama']].map((o) => `<option value="${o[0]}" ${o[0] === v.sort ? 'selected' : ''}>${o[1]}</option>`).join('')}</select>
+          </div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Barang</th><th class="num">Stok</th><th class="num">Nilai Stok</th><th class="num">Terjual ${v.days} hr</th><th class="num">Stok Cukup</th><th class="num">Perputaran</th><th>Terakhir Terjual</th><th>Status</th><th></th></tr></thead>
+            <tbody>${shown.length ? shown.map((r, i) => `<tr>
+              <td style="white-space:normal;min-width:160px"><strong>${esc(r.p.name)}</strong> <span class="abc abc-${r.abc}" title="Kelas ${r.abc}: ${r.abc === 'A' ? 'penyumbang utama penjualan' : r.abc === 'B' ? 'penyumbang menengah' : 'penyumbang kecil'}">${r.abc}</span>
+                <div class="muted" style="font-size:11px">${esc(r.p.sku)}${r.p.category ? ' · ' + esc(r.p.category) : ''}${r.revenue > 0 ? ' · ' + fmtPct(r.share) + ' penjualan' : ''}</div></td>
+              <td class="num">${fmtNum(r.stock)} ${esc(r.p.unit)}</td>
+              <td class="num">${rupiah(r.value)}</td>
+              <td class="num">${r.sold > 0 ? fmtNum(r.sold) + ' ' + esc(r.p.unit) : '<span class="muted">0</span>'}${r.avg > 0 ? `<div class="muted" style="font-size:11px">${fmtNum(round2(r.avg))}/hari</div>` : ''}</td>
+              <td class="num">${r.stock <= 0 ? '<span class="muted">—</span>' : r.doi === null ? '<span class="muted">tak terhingga</span>' : `<span class="${r.st === 'slow' ? 'text-amber' : r.st === 'fast' ? 'text-blue' : ''}">${fmtDays(r.doi)}</span>`}</td>
+              <td class="num">${r.turn === null ? '<span class="muted">—</span>' : r.turn.toLocaleString('id-ID', { maximumFractionDigits: 1 }) + '×/thn'}</td>
+              <td style="font-size:13px">${r.lastSale ? `${fmtDate(r.lastSale)}<div class="muted" style="font-size:11px">${fmtNum(daysBetween(r.lastSale, today()))} hari lalu</div>` : '<span class="muted">belum pernah</span>'}</td>
+              <td><span class="badge ${HEALTH_ST[r.st][1]}">${HEALTH_ST[r.st][0]}</span></td>
+              <td class="actions">${(r.st === 'slow' || r.st === 'dead') && canPage('promo') ? `<button class="btn btn-sm" data-promo="${i}" title="Buat promo agar stok cepat berputar">🏷 Promo</button>` : ''}${(r.st === 'out' || r.st === 'fast') && r.avg > 0 && canPage('pesanan') ? `<button class="btn btn-sm" data-order="${i}" title="Buat pesanan pembelian">📝 Pesan</button>` : ''}</td></tr>`).join('')
+              : '<tr><td colspan="9" class="empty">Tidak ada barang yang cocok.</td></tr>'}</tbody>
+          </table></div>
+          ${list.length > LIMIT ? `<div class="mt"><button class="btn btn-sm" id="hlAll">${v.all ? 'Tampilkan ' + LIMIT + ' teratas' : 'Tampilkan semua (' + fmtNum(list.length) + ')'}</button></div>` : ''}
+          <p class="muted" style="font-size:12px;margin-bottom:0"><strong>Stok cukup</strong> = stok sekarang ÷ rata-rata terjual per hari selama ${v.days} hari terakhir. <strong>Perputaran</strong> = berapa kali stok sebesar sekarang habis terjual dalam setahun (makin tinggi makin sehat). <strong>Segera habis</strong>: stok tinggal cukup ≤ 14 hari · <strong>Lambat</strong>: stok cukup &gt; ${fmtNum(state.settings.slowDays || 90)} hari · <strong>Tidak laku</strong>: tidak terjual sama sekali dalam ${v.days} hari. Kelas ABC dari pendapatan periode: A = barang yang bersama-sama menyumbang 80% penjualan.</p>
+        </div>`;
+    };
+    draw();
+    const set = (k, val) => { healthView[k] = val; healthView.all = false; draw(); };
+    box.addEventListener('change', (e) => {
+      const id = e.target.id;
+      if (id === 'hlDays') set('days', +e.target.value);
+      else if (id === 'hlWh') set('wh', e.target.value);
+      else if (id === 'hlCat') set('cat', e.target.value);
+      else if (id === 'hlSt') set('st', e.target.value);
+      else if (id === 'hlAbc') set('abc', e.target.value);
+      else if (id === 'hlSort') set('sort', e.target.value);
+      else if (id === 'hlSlow') { const n = Math.round(num(e.target.value)); if (n >= 15 && n <= 730) { state.settings.slowDays = n; save(); draw(); } }
+    });
+    box.addEventListener('input', (e) => {
+      if (e.target.id !== 'hlQ') return;
+      healthView.q = e.target.value;
+      clearTimeout(renderHealth._t);
+      renderHealth._t = setTimeout(() => { draw(); const q = $('#hlQ', box); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 250);
+    });
+    box.addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      if (b.dataset.st) return set('st', v.st === b.dataset.st ? '' : b.dataset.st);
+      if (b.id === 'hlAll') { healthView.all = !healthView.all; return draw(); }
+      if (b.id === 'hlCsv') {
+        const rows = healthView.rows || [];
+        const csv = [['SKU', 'Barang', 'Kategori', 'Kelas ABC', 'Stok', 'Satuan', 'Nilai Stok', `Terjual ${v.days} hari`, 'Rata-rata/hari', 'Stok cukup (hari)', 'Perputaran per tahun', 'Pendapatan', ...(P ? ['Laba Kotor'] : []), 'Terakhir terjual', 'Terakhir dibeli', 'Status'],
+          ...rows.map((r) => [r.p.sku, r.p.name, r.p.category || '', r.abc, r.stock, r.p.unit, r.value, r.sold, round2(r.avg), r.doi === null ? '' : Math.round(r.doi), r.turn === null ? '' : round2(r.turn), r.revenue, ...(P ? [r.profit] : []), r.lastSale, r.lastBuy, HEALTH_ST[r.st][0]])];
+        return downloadFile('analisis-stok-' + today() + '.csv', toCSV(csv), 'text/csv');
+      }
+      const r = (healthView.rows || [])[b.dataset.promo ?? b.dataset.order];
+      if (!r) return;
+      if (b.dataset.promo !== undefined) return promoForm({ name: ('Cuci gudang ' + r.p.name).slice(0, 40), type: 'pct', value: r.st === 'dead' ? 20 : 10, scope: 'items', pids: [r.p.id], start: today(), end: addDays(today(), 30) });
+      const cover = state.settings.planCover || 14;
+      const need = Math.max(1, Math.ceil(round2(r.avg * cover + (r.p.minStock || 0) - r.stock - onOrder(r.p.id, v.wh))));
+      orderForm({ supplier: supplierOf(r.p, lastBuys()), warehouseId: v.wh || defaultWh(), items: [{ productId: r.p.id, qty: need, unit: r.p.unit }] });
+    });
   }
 
   // =========================================================
@@ -6605,6 +6769,11 @@
     seedExp(state.products[5], [[-3, 4], [18, 10], [160, 0]]);
     seedExp(state.products[3], [[12, 3], [210, 0]]);
     seedExp(state.products[4], [[300, 0]]);
+    // contoh barang tidak laku: dibeli lama, belum pernah terjual
+    const umb = { id: uid(), sku: 'BRG-0009', name: 'Payung Lipat', category: 'Kebutuhan Rumah', unit: 'pcs', buyPrice: 22000, sellPrice: 35000, stock: 0, stocks: {}, minStock: 2 };
+    state.products.push(umb);
+    changeStock(umb, defaultWh(), 18);
+    addMovement(umb.id, 'in', 18, dateAt(4, 5), '', 'Stok awal', defaultWh());
     // contoh pesanan pembelian: satu selesai (dari pembelian terakhir), satu sebagian, satu terlambat, satu baru
     const mkOrder = (date, expected, supplier, wh, lines, extra) => {
       state.counters.order = (state.counters.order || 0) + 1;

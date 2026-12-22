@@ -9,6 +9,7 @@ Tanpa instalasi dan tanpa server: cukup buka `index.html` di browser. Data disim
 |---|---|
 | **Dashboard** | Saldo kas, penjualan & laba bulan ini, nilai persediaan, grafik arus kas 6 bulan, peringatan stok menipis |
 | **Data Barang** | Tambah/edit/hapus barang (SKU, kategori, satuan, harga beli/jual, margin, stok minimum), filter, export CSV, **impor massal dari Excel/Google Sheets/CSV** dengan pratinjau |
+| **Analisis Stok** | Perputaran persediaan, berapa hari stok bertahan, kelas ABC, status segera habis/normal/lambat/tidak laku, modal yang tertahan, sebaran nilai persediaan; promo atau pesan ulang langsung dari tabel, export CSV |
 | **Pesanan Pembelian (Surat Pesanan)** | Pesan barang ke pemasok sebelum datang: cetak Surat Pesanan, kirim via WhatsApp, terima barang sebagian/seluruhnya lewat faktur pembelian, pantau yang terlambat; Rencana Belanja & Data Barang memperhitungkan barang yang sedang dipesan |
 | **Kedaluwarsa (ED) per Batch** | Catat tanggal kedaluwarsa saat pembelian, daftar batch per gudang dengan status lewat/segera/aman, peringatan di dashboard, menu & kasir, buang stok kedaluwarsa, promo cuci stok sekali klik, transfer ikut memindahkan batch |
 | **Label Harga & Barcode** | Cetak label harga (3 ukuran) dengan barcode EAN-13 / Code 128 di kertas A4 atau printer label; harga grosir & satuan besar, buat barcode internal untuk barang tanpa kode, cetak langsung dari faktur pembelian |
@@ -105,6 +106,36 @@ Ada di **Laporan**, mengikuti periode yang dipilih.
 - **Jam ramai**, untuk mengatur jadwal kasir atau promo happy hour.
 
 Angkanya sudah bersih dari diskon, promo, dan retur, jadi totalnya sama dengan laporan laba rugi.
+
+## Analisis Stok (Perputaran & Kelas ABC)
+
+Buka **Barang → 📊 Analisis Stok**. Pilih acuan penjualan 30–365 hari terakhir, dan gudang jika ada lebih dari satu.
+
+Ringkasan di atas:
+- **Nilai persediaan** — nilai stok saat ini dengan harga modal.
+- **Modal tertahan** — nilai stok barang yang lambat atau tidak laku.
+- **Rata-rata stok bertahan** dan **perputaran per tahun** untuk seluruh persediaan.
+- **Barang kelas A** — barang yang bersama-sama menyumbang 80% penjualan. Jaga agar tidak habis.
+
+Kolom per barang:
+- **Stok cukup** = stok ÷ rata-rata terjual per hari.
+- **Perputaran** = berapa kali stok sebesar sekarang habis dalam setahun.
+- **Terakhir terjual**.
+
+Status barang:
+- **Segera habis** — stok cukup ≤ 14 hari.
+- **Normal**.
+- **Lambat** — stok cukup lebih dari 90 hari. Batasnya bisa diubah.
+- **Tidak laku** — tidak terjual sama sekali dalam periode acuan.
+- **Habis**.
+
+Klik kotak warna di bagian **Sebaran Nilai Persediaan** untuk menyaring status itu.
+
+Tindakan dari tabel:
+- **🏷 Promo** untuk barang lambat dan tidak laku.
+- **📝 Pesan** untuk barang yang segera habis atau habis. Jumlah pesanan diusulkan dari kecepatan jual, sesuai acuan Rencana Belanja, dikurangi barang yang sedang dipesan.
+
+Semua data bisa diekspor ke CSV.
 
 ## Pesanan Pembelian (Surat Pesanan)
 
